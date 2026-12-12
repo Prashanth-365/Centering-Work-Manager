@@ -18,7 +18,6 @@ import {
 import { useAllMolds, useBuilding, useMold, useOwner } from '@/lib/hooks'
 import { createMold, deleteMold, updateMold } from '@/lib/repo'
 import { moldDatesForStatusChange } from '@/lib/compute/status'
-import { runAutoAdvance } from '@/lib/autoAdvance'
 import { byId, buildingName } from '@/lib/select'
 import { MOLD_WORK_STATUSES } from '@/lib/constants'
 import type { MoldWorkStatus } from '@/lib/types'
@@ -121,7 +120,6 @@ export function MoldForm() {
     } else {
       await createMold({ buildingId, ...data })
     }
-    await runAutoAdvance() // reconcile payment/work status immediately
     navigate(editing ? `/molds/${params.id}` : `/buildings/${buildingId}`, { replace: true })
   }
 

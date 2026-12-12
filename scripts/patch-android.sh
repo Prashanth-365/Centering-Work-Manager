@@ -12,6 +12,8 @@ fi
 
 VARS="$ANDROID_DIR/variables.gradle"
 MANIFEST="$ANDROID_DIR/app/src/main/AndroidManifest.xml"
+APP_GRADLE="$ANDROID_DIR/app/build.gradle"
+ROOT_GRADLE="$ANDROID_DIR/build.gradle"
 
 # 1. SDK versions compatible with JDK 17 / AGP 8 (idempotent: rewrites the numbers).
 if [ -f "$VARS" ]; then
@@ -59,7 +61,6 @@ fi
 #        signature and installs in-place over the previous version.
 #    When no keystore was decoded (secret unset), only the version is set and the
 #    build falls back to the default debug key.
-APP_GRADLE="$ANDROID_DIR/app/build.gradle"
 KEYSTORE="$ANDROID_DIR/app/release.keystore"
 if [ -f "$APP_GRADLE" ]; then
   if grep -q 'cwm-signing' "$APP_GRADLE"; then
@@ -97,6 +98,22 @@ if [ -f "$APP_GRADLE" ]; then
   fi
 else
   echo "patch-android: WARNING app/build.gradle not found, skipping version/signing patch." >&2
+fi
+
+# 5. Enable the Google Sign-In SDK required by the native Firebase Auth plugin.
+if [ -f "$VARS" ] && ! grep -q '^ext.rgcfaIncludeGoogle' "$VARS"; then
+  printf '\next.rgcfaIncludeGoogle = true\n' >> "$VARS"
+  echo "patch-android: enabled native Google Sign-In dependency."
+fi
+
+# 6. Apply Google Services plugin to provide Firebase resources (including the
+#    OAuth web client ID used by native Google sign-in).
+if [ -f "$ROOT_GRADLE" ] && ! grep -q 'com.google.gms:google-services' "$ROOT_GRADLE"; then
+  sed -i '/dependencies {/a\        classpath "com.google.gms:google-services:4.4.2"' "$ROOT_GRADLE"
+fi
+if [ -f "$APP_GRADLE" ] && ! grep -q "apply plugin: 'com.google.gms.google-services'" "$APP_GRADLE"; then
+  printf "\napply plugin: 'com.google.gms.google-services'\n" >> "$APP_GRADLE"
+  echo "patch-android: enabled Google Services resources in app module."
 fi
 
 echo "patch-android: done."

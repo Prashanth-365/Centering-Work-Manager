@@ -19,6 +19,47 @@ export type FoodMode = 'meal' | 'fixedPerDay' | 'fixedPerWeek'
 
 export type TxnDirection = 'credit' | 'debit'
 export type AssignmentStatus = 'unassigned' | 'assigned' | 'needsReview'
+export type AccountRole = 'admin' | 'owner' | 'worker' | 'staff'
+export type PermissionLevel = 'none' | 'view' | 'edit'
+export type PermissionSection =
+  | 'ownAttendance'
+  | 'ownWageFoodPayments'
+  | 'ownWeeklyBalance'
+  | 'submitAttendance'
+  | 'theirBuildings'
+  | 'floorProgress'
+  | 'bills'
+  | 'receiptsOutstanding'
+  | 'assignedBuildings'
+  | 'submitAttendanceForSite'
+
+export type AccountPermissions = Partial<Record<PermissionSection, PermissionLevel>>
+
+export interface AccountMember {
+  accountId: string
+  uid: string
+  role: AccountRole
+  linkedEntityId?: string
+  permissions?: AccountPermissions
+  active: boolean
+  createdAt: number
+}
+
+export interface AuditFields {
+  accountId: string
+  createdAt: number
+  createdBy: string
+  updatedAt: number
+  updatedBy: string
+  deletedAt: number | null
+  deletedBy: string | null
+}
+
+export interface AccountScoped {
+  accountId: string
+}
+
+export type DomainRecord<T> = T & AccountScoped & AuditFields
 
 /** Predefined subCategories from the transaction app (category === "Construction"). */
 export type SubCategory =
@@ -36,8 +77,9 @@ export type SubCategory =
  * `"{owner.name} - {location}"` (see `buildingName()` in select.ts), so editing
  * the owner's name or the location updates it everywhere automatically.
  */
-export interface Building {
+export interface Building extends Partial<AuditFields> {
   id: string
+  accountId?: string
   ownerId?: string
   location?: string
   /** DERIVED from molds (read-only) — min mold startDate. Recomputed by autoAdvance. */
@@ -99,8 +141,9 @@ export interface MoldBill {
 }
 
 /** A mold is exactly one floor. Plinth/sump/lift/steps roll into that floor's mold. */
-export interface Mold {
+export interface Mold extends Partial<AuditFields> {
   id: string
+  accountId?: string
   buildingId: string
   floorName: string
   order: number
@@ -147,8 +190,9 @@ export interface FoodEntry {
   maxDaysPerWeek: number
 }
 
-export interface Worker {
+export interface Worker extends Partial<AuditFields> {
   id: string
+  accountId?: string
   name: string
   type: WorkerType
   /** Rate history, sorted ascending by effectiveFrom. Use `wageOnDate()` /
@@ -173,8 +217,9 @@ export interface Worker {
   updatedAt: number
 }
 
-export interface Owner {
+export interface Owner extends Partial<AuditFields> {
   id: string
+  accountId?: string
   name: string
   phone?: string
   location?: string
@@ -185,8 +230,9 @@ export interface Owner {
 }
 
 /** "Work done" — one attendance entry per worker per (part of a) day. */
-export interface Attendance {
+export interface Attendance extends Partial<AuditFields> {
   id: string
+  accountId?: string
   workerId: string
   buildingId: string
   moldId?: string
@@ -201,8 +247,9 @@ export interface Attendance {
 }
 
 /** Snapshot + assignment of a Construction transaction read from the txn app backup. */
-export interface SyncedTransaction {
+export interface SyncedTransaction extends Partial<AuditFields> {
   id: string // the txn's UUID — primary key here too. NEVER slNo.
+  accountId?: string
   date: string
   dateTime?: number // original unix timestamp from the txn app, when available
   amount: number
@@ -227,15 +274,17 @@ export interface SyncedTransaction {
   updatedAt: number
 }
 
-export interface OtherExpenseType {
+export interface OtherExpenseType extends Partial<AuditFields> {
   id: string
+  accountId?: string
   name: string
 }
 
 /** Maps a transaction-app sub-category NAME → our SubCategory type (§8). User
  * can fix any auto-match in Settings → Category Mapping. Keyed on normalized name. */
-export interface CategoryMap {
+export interface CategoryMap extends Partial<AuditFields> {
   id: string
+  accountId?: string
   sourceName: string // the sub-category name as it appears in the txn app
   type: SubCategory // what we treat it as
 }
@@ -275,13 +324,11 @@ export interface Settings {
    * class on <html>; mirrored to localStorage for a flash-free boot. */
   theme?: 'light' | 'dark'
   appLock: AppLockConfig
-  /** @deprecated No longer used — the Drive OAuth client id now comes solely
-   * from the VITE_GOOGLE_CLIENT_ID build env (no in-app field). Kept on the type
-   * so existing stored settings rows still parse. */
+  /** @deprecated Legacy field retained so existing settings data still parses. */
   googleClientId?: string
-  /** Email of the Google account last connected for Drive backup (status display). */
+  /** @deprecated Legacy Drive metadata retained for compatibility with old settings. */
   driveEmail?: string
-  /** Epoch ms of the last successful Drive backup/restore, for status display. */
+  /** @deprecated Legacy Drive metadata retained for compatibility with old settings. */
   lastDriveSyncAt?: number
   updatedAt: number
 }

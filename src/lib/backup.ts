@@ -1,54 +1,10 @@
 // Encrypted backup/restore of THIS app's own database (cwm-backup-v1).
 // Same scheme as the transaction app: AES-256-GCM / PBKDF2-SHA256 / 200k.
-import {
-  base64ToBytes,
-  bytesToBase64,
-  decryptEnvelope,
-  encryptToEnvelope,
-  type BackupEnvelope,
-} from './crypto'
-import { clearAllTables, db } from './db'
+import { decryptEnvelope, encryptToEnvelope, type BackupEnvelope } from './crypto'
 
 const TABLES = [
-  'buildings',
-  'molds',
-  'workers',
-  'owners',
-  'attendance',
-  'syncedTransactions',
-  'otherExpenseTypes',
-  'categoryMap',
-  'settings',
+  'buildings', 'molds', 'workers', 'owners', 'attendance', 'syncedTransactions', 'otherExpenseTypes', 'categoryMap',
 ] as const
-
-interface BlobMarker {
-  __blob: true
-  type: string
-  data: string
-}
-
-function isBlobMarker(v: unknown): v is BlobMarker {
-  return !!v && typeof v === 'object' && (v as BlobMarker).__blob === true
-}
-
-async function serializeRecord(rec: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const out: Record<string, unknown> = { ...rec }
-  for (const [k, v] of Object.entries(rec)) {
-    if (v instanceof Blob) {
-      const buf = new Uint8Array(await v.arrayBuffer())
-      out[k] = { __blob: true, type: v.type, data: bytesToBase64(buf) } satisfies BlobMarker
-    }
-  }
-  return out
-}
-
-function deserializeRecord(rec: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...rec }
-  for (const [k, v] of Object.entries(rec)) {
-    if (isBlobMarker(v)) out[k] = new Blob([base64ToBytes(v.data)], { type: v.type })
-  }
-  return out
-}
 
 export interface BackupPayload {
   app: string
@@ -60,11 +16,9 @@ export interface BackupPayload {
 export async function buildBackupEnvelope(passphrase: string): Promise<BackupEnvelope> {
   const exportedAt = new Date().toISOString()
   const tables: Record<string, Record<string, unknown>[]> = {}
-  for (const name of TABLES) {
-    const rows = (await db.table(name).toArray()) as Record<string, unknown>[]
-    tables[name] = await Promise.all(rows.map(serializeRecord))
-  }
-  const payload: BackupPayload = { app: 'centering-work-manager', schema: 2, exportedAt, tables }
+  const data = await buildDataBackup()
+  Object.assign(tables, data.data)
+  const payload: BackupPayload = { app: 'centering-work-manager', schema: 3, exportedAt, tables }
   return encryptToEnvelope(JSON.stringify(payload), passphrase, exportedAt)
 }
 
@@ -101,13 +55,8 @@ export async function restoreFromText(fileText: string, passphrase: string): Pro
     throw new Error('Decryption failed — wrong passphrase.')
   }
 
-  await clearAllTables()
-  await db.transaction('rw', db.tables, async () => {
-    for (const name of TABLES) {
-      const rows = payload.tables[name] ?? []
-      await db.table(name).bulkAdd(rows.map(deserializeRecord))
-    }
-  })
+  if (!payload) throw new Error('Backup payload is invalid.')
+  throw new Error('Restore is unavailable for multi-tenant accounts. Import/restore is coming later.')
 }
 
 /** Pre-overwrite safety check: does `passphrase` decrypt this encrypted envelope?
@@ -136,8 +85,8 @@ export async function verifyEnvelopePassphrase(
 // Unencrypted, portable shape — used by the Settings → Data UI and Google Drive.
 // Mirrors the finance app's export layout (every table nested under `data`).
 
-/** Current backup schema version — matches the Dexie schema (v2). */
-export const BACKUP_VERSION = 2
+/** Current account-scoped backup schema version. */
+export const BACKUP_VERSION = 3
 
 export interface DataBackup {
   version: number
@@ -145,13 +94,16 @@ export interface DataBackup {
   data: Record<string, Record<string, unknown>[]>
 }
 
-/** Read the whole DB into the plain-JSON backup shape (Blobs → markers). */
+/** Read the active account into the plain-JSON backup shape (Blobs → markers). */
 export async function buildDataBackup(): Promise<DataBackup> {
   const data: Record<string, Record<string, unknown>[]> = {}
-  for (const name of TABLES) {
-    const rows = (await db.table(name).toArray()) as Record<string, unknown>[]
-    data[name] = await Promise.all(rows.map(serializeRecord))
-  }
+  const { getActiveAccountId } = await import('./accountContext')
+  const { listDomain, getAccountSettings } = await import('./firestoreData')
+  const accountId = getActiveAccountId()
+  for (const name of TABLES) data[name] = await listDomain<Record<string, unknown>>(name)
+  const settings = await getAccountSettings<Record<string, unknown>>()
+  data.settings = settings ? [settings] : []
+  data.account = [{ accountId }]
   return { version: BACKUP_VERSION, exportedAt: Date.now(), data }
 }
 
@@ -208,18 +160,6 @@ export function validateDataBackup(fileText: string): DataBackup {
 /** Restore a plain-JSON backup: validate, then replace every table. Returns a
  * summary for the success toast. Throws descriptive errors (never silent). */
 export async function restoreDataBackup(fileText: string): Promise<{ tables: number; rows: number }> {
-  const backup = validateDataBackup(fileText)
-  let tables = 0
-  let rows = 0
-  await clearAllTables()
-  await db.transaction('rw', db.tables, async () => {
-    for (const name of TABLES) {
-      const arr = backup.data[name]
-      if (!Array.isArray(arr)) continue
-      tables += 1
-      rows += arr.length
-      await db.table(name).bulkAdd(arr.map(deserializeRecord))
-    }
-  })
-  return { tables, rows }
+  validateDataBackup(fileText)
+  throw new Error('Restore is unavailable for multi-tenant accounts. Import/restore is coming later.')
 }

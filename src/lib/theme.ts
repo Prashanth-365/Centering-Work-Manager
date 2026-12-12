@@ -4,10 +4,9 @@
 // dark tokens under `.dark` (see index.css), and Tailwind is `darkMode: 'class'`.
 // So switching themes is just toggling the `dark` class on <html>.
 //
-// The choice is persisted in Dexie settings (the source of truth, so it travels
-// with Export / Drive backup) AND mirrored to localStorage. The localStorage
-// mirror lets the tiny inline script in index.html apply the theme synchronously
-// BEFORE first paint — no flash — since IndexedDB can only be read async.
+// The choice is persisted in account settings and mirrored to localStorage. The
+// localStorage mirror lets the tiny inline script in index.html apply the theme
+// synchronously before first paint.
 // Default is dark, matching the app's original look.
 export type Theme = 'light' | 'dark'
 

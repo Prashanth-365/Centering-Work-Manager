@@ -1,0 +1,119 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+	function signedIn() {
+	  return request.auth != null;
+	}
+
+	function memberPath(accountId) {
+	  return /databases/$(database)/documents/accountMembers/$(accountId + '_' + request.auth.uid);
+	}
+
+	function isMember(accountId) {
+	  return signedIn()
+		&& exists(memberPath(accountId))
+		&& get(memberPath(accountId)).data.active == true
+		&& get(memberPath(accountId)).data.accountId == accountId;
+	}
+
+	function memberRole(accountId) {
+	  return get(memberPath(accountId)).data.role;
+	}
+
+	function isAdmin(accountId) {
+	  return isMember(accountId)
+		&& memberRole(accountId) == 'admin'
+		&& get(/databases/$(database)/documents/accounts/$(accountId)).data.get('serviceEnabled', true) != false;
+	}
+
+	function isDomainCollection(collection) {
+	  return collection in ['buildings', 'molds', 'workers', 'owners', 'attendance', 'syncedTransactions', 'otherExpenseTypes', 'categoryMap'];
+	}
+
+	match /adminAccountIndex/{uid} {
+	  allow get: if signedIn() && request.auth.uid == uid;
+	  allow list, create, update, delete: if false;
+	}
+
+	match /phoneIndex/{phoneKey} {
+	  allow read, write: if false;
+	}
+
+	match /accountMembers/{memberId} {
+	  allow get: if signedIn() && (
+		resource.data.uid == request.auth.uid
+		|| isAdmin(resource.data.accountId)
+	  );
+	  allow list: if signedIn()
+		&& resource.data.accountId is string
+		&& isAdmin(resource.data.accountId);
+	  allow create, update, delete: if false;
+	}
+
+	match /accounts/{accountId} {
+	  allow get: if isMember(accountId) && resource.data.get('serviceEnabled', true) != false;
+	  allow list, create, update, delete: if false;
+
+	  match /settings/{settingId} {
+		allow read: if isAdmin(accountId);
+		allow create: if isAdmin(accountId)
+		  && request.resource.data.accountId == accountId
+			&& request.resource.data.updatedBy == request.auth.uid
+		  && request.resource.data.updatedAt == request.time
+			&& request.resource.data.createdBy == request.auth.uid
+		  && request.resource.data.createdAt == request.time;
+		allow update: if isAdmin(accountId)
+		  && request.resource.data.accountId == accountId
+		  && request.resource.data.updatedBy == request.auth.uid
+		  && request.resource.data.updatedAt == request.time
+		  && request.resource.data.createdBy == resource.data.createdBy
+		  && request.resource.data.createdAt == resource.data.createdAt
+		  && request.resource.data.deletedAt == null
+		  && request.resource.data.deletedBy == null;
+		allow delete: if false;
+	  }
+
+	  match /{collection}/{recordId} {
+		allow read: if isDomainCollection(collection) && isAdmin(accountId);
+		allow create: if isDomainCollection(collection) && isAdmin(accountId)
+		  && request.resource.data.accountId == accountId
+		  && request.resource.data.createdBy == request.auth.uid
+			&& request.resource.data.updatedBy == request.auth.uid
+		  && request.resource.data.createdAt == request.time
+		  && request.resource.data.updatedAt == request.time
+		  && request.resource.data.deletedAt == null;
+		allow update: if isDomainCollection(collection) && isAdmin(accountId)
+		  && resource.data.accountId == accountId
+		  && request.resource.data.accountId == accountId
+		  && request.resource.data.createdBy == resource.data.createdBy
+		  && request.resource.data.createdAt == resource.data.createdAt
+			&& request.resource.data.updatedBy == request.auth.uid
+		  && request.resource.data.updatedAt == request.time
+		  && (request.resource.data.deletedAt == resource.data.deletedAt
+			? request.resource.data.deletedBy == resource.data.deletedBy
+			: request.resource.data.deletedAt == request.time
+			  && request.resource.data.deletedBy == request.auth.uid);
+		allow delete: if false;
+	  }
+	}
+
+	match /attendanceBlocks/{markerId} {
+	  allow read: if signedIn()
+		&& resource.data.accountId is string
+		&& isAdmin(resource.data.accountId);
+	  allow create: if signedIn()
+		&& request.resource.data.accountId is string
+		&& isAdmin(request.resource.data.accountId)
+		&& request.resource.data.createdBy == request.auth.uid
+		&& markerId == request.resource.data.accountId + '_' + request.resource.data.workerId + '_' + request.resource.data.date + '_' + string(request.resource.data.block);
+	  allow update: if false;
+	  allow delete: if signedIn()
+		&& resource.data.accountId is string
+		&& isAdmin(resource.data.accountId);
+	}
+
+	match /{document=**} {
+	  allow read, write: if false;
+	}
+  }
+}

@@ -1,144 +1,126 @@
-import { useLiveQuery } from 'dexie-react-hooks'
-import { db, defaultSettings } from './db'
-import type { SubCategory } from './types'
+import * as React from 'react'
+import { orderBy, where } from 'firebase/firestore'
+import { accountQuery, watchDomain, watchOne, watchSettings } from './firestoreData'
+import { firestore } from './firebase'
+import { defaultSettings } from './defaults'
+import type { Attendance, Building, CategoryMap, Mold, OtherExpenseType, Owner, Settings, SubCategory, SyncedTransaction, Worker } from './types'
+import type { DomainCollection } from './firestoreTypes'
+
+function useCollection<T>(name: DomainCollection, constraints: Parameters<typeof accountQuery>[1] = [], fallback: T[] = []): T[] {
+  const [rows, setRows] = React.useState<T[]>([])
+  React.useEffect(() => {
+    setRows([])
+    if (!firestore) return
+    return watchDomain<T>(name, setRows, () => setRows(fallback), constraints)
+  }, [name, JSON.stringify(constraints)])
+  return rows
+}
+
+function useDocument<T>(name: DomainCollection, id?: string): T | undefined {
+  const [value, setValue] = React.useState<T | undefined>(undefined)
+  React.useEffect(() => {
+    if (!firestore) return
+    return watchOne<T>(name, id, setValue, () => setValue(undefined))
+  }, [name, id])
+  return value
+}
+
+function useSettingDocument<T>(fallback: T): T {
+  const [settings, setSettings] = React.useState(fallback)
+  React.useEffect(() => {
+    if (!firestore) return
+    return watchSettings<T>((value) => setSettings(value ?? fallback), () => setSettings(fallback))
+  }, [])
+  return settings
+}
 
 export function useSettings() {
-  return useLiveQuery(
-    async () => (await db.settings.get('app')) ?? defaultSettings(),
-    [],
-    defaultSettings(),
-  )
+  return useSettingDocument<Settings>(defaultSettings())
 }
 
 // Buildings have no stored name to sort on (it's derived) — order by recent
 // activity; screens that need name order sort in-memory via buildingName().
 export function useBuildings() {
-  return useLiveQuery(() => db.buildings.orderBy('updatedAt').reverse().toArray(), [], [])
+  return useCollection<Building>('buildings', [orderBy('updatedAt', 'desc')])
 }
 
 export function useBuilding(id?: string) {
-  return useLiveQuery(() => (id ? db.buildings.get(id) : undefined), [id])
+  return useDocument<Building>('buildings', id)
 }
 
 export function useMolds(buildingId?: string) {
-  return useLiveQuery(
-    () =>
-      buildingId
-        ? db.molds.where('buildingId').equals(buildingId).sortBy('order')
-        : db.molds.orderBy('order').toArray(),
-    [buildingId],
-    [],
-  )
+  return useCollection<Mold>('molds', buildingId ? [where('buildingId', '==', buildingId), orderBy('order')] : [orderBy('order')])
 }
 
 export function useAllMolds() {
-  return useLiveQuery(() => db.molds.toArray(), [], [])
+  return useCollection<Mold>('molds')
 }
 
 export function useMold(id?: string) {
-  return useLiveQuery(() => (id ? db.molds.get(id) : undefined), [id])
+  return useDocument<Mold>('molds', id)
 }
 
 export function useWorkers(activeOnly = false) {
-  return useLiveQuery(
-    async () => {
-      const all = await db.workers.orderBy('name').toArray()
-      return activeOnly ? all.filter((w) => w.active) : all
-    },
-    [activeOnly],
-    [],
-  )
+  return useCollection<Worker>('workers', [orderBy('name'), ...(activeOnly ? [where('active', '==', true)] : [])])
 }
 
 export function useWorker(id?: string) {
-  return useLiveQuery(() => (id ? db.workers.get(id) : undefined), [id])
+  return useDocument<Worker>('workers', id)
 }
 
 export function useOwners() {
-  return useLiveQuery(() => db.owners.orderBy('name').toArray(), [], [])
+  return useCollection<Owner>('owners', [orderBy('name')])
 }
 
 export function useOwner(id?: string) {
-  return useLiveQuery(() => (id ? db.owners.get(id) : undefined), [id])
+  return useDocument<Owner>('owners', id)
 }
 
 export function useAttendance() {
-  return useLiveQuery(() => db.attendance.orderBy('date').reverse().toArray(), [], [])
+  return useCollection<Attendance>('attendance', [orderBy('date', 'desc')])
 }
 
 export function useAttendanceForBuilding(buildingId?: string) {
-  return useLiveQuery(
-    () => (buildingId ? db.attendance.where('buildingId').equals(buildingId).toArray() : []),
-    [buildingId],
-    [],
-  )
+  return useCollection<Attendance>('attendance', buildingId ? [where('buildingId', '==', buildingId)] : [where('buildingId', '==', '__none__')])
 }
 
 export function useAttendanceForWorker(workerId?: string) {
-  return useLiveQuery(
-    () => (workerId ? db.attendance.where('workerId').equals(workerId).reverse().sortBy('date') : []),
-    [workerId],
-    [],
-  )
+  return useCollection<Attendance>('attendance', workerId ? [where('workerId', '==', workerId), orderBy('date', 'desc')] : [where('workerId', '==', '__none__')])
 }
 
 export function useAllAttendance() {
-  return useLiveQuery(() => db.attendance.toArray(), [], [])
+  return useCollection<Attendance>('attendance')
 }
 
 export function useTransactions() {
-  return useLiveQuery(() => db.syncedTransactions.orderBy('date').reverse().toArray(), [], [])
+  return useCollection<SyncedTransaction>('syncedTransactions', [orderBy('date', 'desc')])
 }
 
 export function useReviewQueue() {
-  return useLiveQuery(
-    () =>
-      db.syncedTransactions
-        .where('assignmentStatus')
-        .anyOf('unassigned', 'needsReview')
-        .toArray(),
-    [],
-    [],
-  )
+  return useCollection<SyncedTransaction>('syncedTransactions', [where('assignmentStatus', 'in', ['unassigned', 'needsReview'])])
 }
 
 export function useTransactionsForWorker(workerId?: string) {
-  return useLiveQuery(
-    () => (workerId ? db.syncedTransactions.where('workerId').equals(workerId).toArray() : []),
-    [workerId],
-    [],
-  )
+  return useCollection<SyncedTransaction>('syncedTransactions', workerId ? [where('workerId', '==', workerId)] : [where('workerId', '==', '__none__')])
 }
 
 export function useTransactionsForBuilding(buildingId?: string) {
-  return useLiveQuery(
-    () => (buildingId ? db.syncedTransactions.where('buildingId').equals(buildingId).toArray() : []),
-    [buildingId],
-    [],
-  )
+  return useCollection<SyncedTransaction>('syncedTransactions', buildingId ? [where('buildingId', '==', buildingId)] : [where('buildingId', '==', '__none__')])
 }
 
 export function useOtherExpenseTypes() {
-  return useLiveQuery(() => db.otherExpenseTypes.orderBy('name').toArray(), [], [])
+  return useCollection<OtherExpenseType>('otherExpenseTypes', [orderBy('name')])
 }
 
 export function useCategoryMap() {
-  return useLiveQuery(() => db.categoryMap.orderBy('sourceName').toArray(), [], [])
+  return useCollection<CategoryMap>('categoryMap', [orderBy('sourceName')])
 }
 
 export function useReviewCount() {
-  return useLiveQuery(
-    () => db.syncedTransactions.where('assignmentStatus').anyOf('unassigned', 'needsReview').count(),
-    [],
-    0,
-  )
+  return useReviewQueue().length
 }
 
 /** All transactions of a given subCategory (assigned). */
 export function useAssignedBySubcategory(sub: SubCategory) {
-  return useLiveQuery(
-    () => db.syncedTransactions.where('subCategory').equals(sub).toArray(),
-    [sub],
-    [],
-  )
+  return useCollection<SyncedTransaction>('syncedTransactions', [where('subCategory', '==', sub)])
 }

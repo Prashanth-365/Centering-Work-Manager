@@ -19,7 +19,6 @@ import {
 import { useBuilding, useOwners } from '@/lib/hooks'
 import { createBuilding, deleteBuilding, quickCreateOwner, updateBuilding } from '@/lib/repo'
 import { buildingDatesForStatusChange } from '@/lib/compute/status'
-import { runAutoAdvance } from '@/lib/autoAdvance'
 import { byId, buildingName } from '@/lib/select'
 import { formatDate } from '@/lib/dates'
 import { BUILDING_STATUSES } from '@/lib/constants'
@@ -96,7 +95,6 @@ export function BuildingForm() {
     }
     if (editing) {
       await updateBuilding(id!, data)
-      await runAutoAdvance() // reconcile derived dates + roll-up status
       navigate(`/buildings/${id}`, { replace: true })
     } else {
       const newId = await createBuilding(data)

@@ -1,7 +1,5 @@
 import * as React from 'react'
 import { Delete, Fingerprint, Lock } from 'lucide-react'
-import { ensureSeed } from '@/lib/db'
-import { startDailyAutoAdvance } from '@/lib/autoAdvance'
 import { useSettings } from '@/lib/hooks'
 import { verifyPin } from '@/lib/crypto'
 import { verifyBiometric } from '@/lib/biometric'
@@ -113,16 +111,7 @@ export function LockGate({ children }: { children: React.ReactNode }) {
   const settings = useSettings()
   const [unlocked, setUnlocked] = React.useState(() => sessionStorage.getItem(KEY) === '1')
 
-  React.useEffect(() => {
-    let stop = () => {}
-    void ensureSeed().then(() => {
-      stop = startDailyAutoAdvance() // run now + at each midnight / foreground (§4)
-    })
-    return () => stop()
-  }, [])
-
-  // Reconcile the theme from the persisted setting (Dexie is the source of truth;
-  // the pre-paint script in index.html applied the localStorage mirror already).
+  // Reconcile the account theme; the boot script applies the local mirror first.
   React.useEffect(() => {
     applyTheme(settings?.theme ?? 'dark')
   }, [settings?.theme])

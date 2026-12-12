@@ -20,9 +20,8 @@ import {
   autoMatchSubCategory,
   normalizeCategoryName,
 } from './constants'
-import { db } from './db'
 import { now } from './ids'
-import { getCategoryMap, setCategoryMap } from './repo'
+import { getCategoryMap, setCategoryMap, getFinanceTransactions, upsertFinanceTransactions } from './repo'
 import type { SubCategory, SyncedTransaction, TxnDirection } from './types'
 
 const ID_KEYS = ['id', 'uuid', 'uid', 'txnId', 'transactionId']
@@ -333,81 +332,37 @@ export async function syncConstruction(raw: RawTxn[]): Promise<Omit<SyncResult, 
   let flagged = 0
   let updated = 0
   let carried = 0
+  const existingRows = await getFinanceTransactions()
   const incomingIds = new Set(raw.map((r) => r.id))
-
-  await db.transaction('rw', db.syncedTransactions, async () => {
-    for (const r of raw) {
-      const existing = await db.syncedTransactions.get(r.id)
-      const ts = now()
-
-      if (!existing) {
-        const row: SyncedTransaction = {
-          id: r.id,
-          date: r.date,
-          dateTime: r.dateTime,
-          amount: r.amount,
-          direction: r.direction,
-          txnType: r.direction,
-          subCategory: r.subCategory,
-          typeName: r.typeName,
-          importFingerprint: r.importFingerprint,
-          description: r.description,
-          tags: r.tags,
-          lastSeenAmount: r.amount,
-          assignmentStatus: 'unassigned',
-          firstSeenAt: ts,
-          updatedAt: ts,
-        }
-        // Pre-fill otherExpenseType when the source name is a known type.
-        if (row.subCategory === 'OtherExpense' && r.typeName) {
-          const hint = OTHER_EXPENSE_NAME_HINTS[normalizeCategoryName(r.typeName)]
-          if (hint) row.otherExpenseType = hint
-        }
-        // Carry an assignment from a now-gone txn with the same fingerprint.
-        if (r.importFingerprint) {
-          const carryFrom = await db.syncedTransactions
-            .where('importFingerprint')
-            .equals(r.importFingerprint)
-            .filter((t) => t.assignmentStatus === 'assigned' && !incomingIds.has(t.id))
-            .first()
-          if (carryFrom) {
-            row.assignmentStatus = 'assigned'
-            row.buildingId = carryFrom.buildingId
-            row.moldId = carryFrom.moldId
-            row.workerId = carryFrom.workerId
-            row.materialDescription = carryFrom.materialDescription
-            row.otherExpenseType = carryFrom.otherExpenseType ?? row.otherExpenseType
-            await db.syncedTransactions.delete(carryFrom.id)
-            carried += 1
-          }
-        }
-        await db.syncedTransactions.add(row)
-        added += 1
-      } else {
-        const amountChanged = existing.lastSeenAmount !== r.amount
-        const patch: Partial<SyncedTransaction> = {
-          date: r.date,
-          dateTime: r.dateTime,
-          amount: r.amount,
-          direction: r.direction,
-          txnType: r.direction,
-          subCategory: r.subCategory,
-          typeName: r.typeName,
-          importFingerprint: r.importFingerprint,
-          description: r.description,
-          tags: r.tags,
-          lastSeenAmount: r.amount,
-          updatedAt: ts,
-        }
-        if (amountChanged && existing.assignmentStatus === 'assigned') {
-          patch.assignmentStatus = 'needsReview' // keep prior assignment, flag it
-          flagged += 1
-        }
-        await db.syncedTransactions.update(r.id, patch)
-        updated += 1
+  const existingById = new Map(existingRows.map((row) => [row.id, row]))
+  const writes: SyncedTransaction[] = []
+  const retire: string[] = []
+  for (const r of raw) {
+    const ts = now()
+    const existing = existingById.get(r.id)
+    if (!existing) {
+      const row: SyncedTransaction = { ...r, txnType: r.direction, lastSeenAmount: r.amount, assignmentStatus: 'unassigned', firstSeenAt: ts, updatedAt: ts }
+      if (row.subCategory === 'OtherExpense' && r.typeName) {
+        const hint = OTHER_EXPENSE_NAME_HINTS[normalizeCategoryName(r.typeName)]
+        if (hint) row.otherExpenseType = hint
       }
+      const carry = r.importFingerprint && existingRows.find((candidate) => candidate.importFingerprint === r.importFingerprint && candidate.assignmentStatus === 'assigned' && !incomingIds.has(candidate.id))
+      if (carry) {
+        Object.assign(row, { assignmentStatus: 'assigned', buildingId: carry.buildingId, moldId: carry.moldId, workerId: carry.workerId, materialDescription: carry.materialDescription, otherExpenseType: carry.otherExpenseType ?? row.otherExpenseType })
+        retire.push(carry.id)
+        carried += 1
+      }
+      writes.push(row)
+      added += 1
+      continue
     }
-  })
+    const amountChanged = existing.lastSeenAmount !== r.amount
+    const row: SyncedTransaction = { ...existing, ...r, txnType: r.direction, lastSeenAmount: r.amount, updatedAt: ts }
+    if (amountChanged && existing.assignmentStatus === 'assigned') { row.assignmentStatus = 'needsReview'; flagged += 1 }
+    writes.push(row)
+    updated += 1
+  }
+  await upsertFinanceTransactions(writes, retire)
   return { totalConstruction: raw.length, added, flagged, updated, carried }
 }
 

@@ -25,8 +25,13 @@ import { Weekly } from '@/screens/Weekly'
 import { ProfitBreakdown } from '@/screens/ProfitBreakdown'
 import { More } from '@/screens/More'
 import { Settings } from '@/screens/Settings'
+import { AuthGate } from '@/components/AuthGate'
+import { useAccount } from '@/components/AuthGate'
+import { Portal } from '@/screens/Portal'
 
-export default function App() {
+function AuthenticatedApp() {
+  const { member } = useAccount()
+  if (member.role !== 'admin') return <><Portal /><Toaster /></>
   return (
     <LockGate>
       <BackButtonHandler />
@@ -70,4 +75,8 @@ export default function App() {
       <Toaster />
     </LockGate>
   )
+}
+
+export default function App() {
+  return <AuthGate><AuthenticatedApp /></AuthGate>
 }

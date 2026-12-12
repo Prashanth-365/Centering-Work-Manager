@@ -1,38 +1,42 @@
 # CLAUDE.md — Centering Manager
 
-> Context for future Claude Code sessions. Read this before making changes so the
-> deliberate design choices below aren't accidentally undone. **Keep this file
-> updated whenever a significant change is made.**
+> Detailed implementation context and guardrails for future Claude Code sessions. Read
+> [`APPLICATION_CONTEXT.md`](APPLICATION_CONTEXT.md) first for the portable product overview,
+> then use this file for implementation details and deliberate design choices. Keep both files
+> aligned with the current source whenever a significant change is made; source code is authoritative.
 
 ## What this is
 
-A mobile-first, offline-first PWA for a **sole centering / shuttering contractor**
-("Meistri") who runs 2–3 small-building sites at once with non-permanent workers. It
+A mobile-first PWA for centering / shuttering contractors ("Meistri") who manage
+multiple small-building sites with non-permanent workers. It
 tracks **buildings → molds (floors) → work (attendance)**, **workers** and their pay,
 **owners** and what they owe, and reads money in/out from the contractor's *separate*
 personal-finance transaction app to show **profit per building** and **what they're owed**.
-Single user, no accounts, all data on-device.
+The app supports an admin account owner and tenant-scoped membership roles.
 
 ## Stack & architecture
 
 - **React + Vite + TypeScript**, **Tailwind** + a hand-rolled **shadcn/ui-style** kit
   (Radix primitives in `src/components/ui/`). Routing is `BrowserRouter` + `<Routes>`.
-- **Dexie.js / IndexedDB** — all data local. No backend, no server.
+- **Firebase Authentication, Firestore, and Cloud Functions** — account-scoped cloud persistence
+  and trusted server operations. Raw domain records are admin-only until role-specific projections
+  and rules are implemented.
 - **PWA** via `vite-plugin-pwa` (installable + offline). Also packaged as an **Android APK**
   via **Capacitor** in CI.
-- Pure business logic lives in `src/lib/compute/` and is **unit-testable** (no React/Dexie) —
-  see the `*.test.ts` files run by **vitest** (`npm run test`). Screens load data with Dexie
-  `useLiveQuery` hooks (`src/lib/hooks.ts`) and pass arrays into those pure functions. Writes go
+- Pure business logic lives in `src/lib/compute/` and is **unit-testable** (no React or database) —
+  see the `*.test.ts` files run by **vitest** (`npm run test`). Screens load data with Firestore
+  snapshot hooks (`src/lib/hooks.ts`) and pass arrays into those pure functions. Writes go
   through `src/lib/repo.ts` (consistent ids/timestamps).
 
 **This is a separate app from the transaction app.** It must **never modify** the transaction
-app. It only **reads** that app's exported backup, **one-way**, via a **file picker** or the
-**Google Picker**. The decrypt happens in memory; only `Construction` transactions are persisted.
+app. It only **reads** that app's exported backup, **one-way**, through a local file picker on the
+Sync screen. Finance import is not connected to Google Drive or Google Picker. Decryption happens
+in memory; only `Construction` transactions are persisted.
 
 ### Key files
 ```
 src/lib/
-  db.ts          Dexie schema (v2) + migration + seed (settings, otherExpenseTypes)
+  db.ts          Dexie schema (currently v3) + migrations + seed (settings, otherExpenseTypes)
   types.ts       domain types
   crypto.ts      AES-256-GCM / PBKDF2-SHA256 (200k) + decryptFlexible()  ← txn-app interop point
   sync.ts        read txn backup → extractConstruction() → upsert by UUID (+ importFingerprint); throws descriptive diagnostics (names the categories/keys it saw) when "Construction" is missing or the shape is unexpected
@@ -47,7 +51,7 @@ src/lib/
   autoAdvance.ts status↔date runtime: runAutoAdvance() + startDailyAutoAdvance() (load/midnight/foreground); also auto-starts a mold from its earliest attendance date
   native.ts      Capacitor wrappers (isNative, hardware back button, app-state, best-effort landscape orientation lock)
   biometric.ts   WebAuthn (web) / Capacitor biometric (native) unlock
-  drive.ts       Google Drive — GIS token client → encrypted backup in the user's private appDataFolder (scope `drive.appdata`; connectDrive/backupToDrive/restoreFromDrive/peekDriveBackupText); in-memory token w/ expiry, userinfo, revoke-on-disconnect, 401-retry; client id from VITE_GOOGLE_CLIENT_ID or settings.googleClientId
+  drive.ts       Google Drive — web GIS token client / Android Chrome Custom Tab + deep link; backs up this app to the user's private appDataFolder (scope `drive.appdata`); in-memory token, userinfo, revoke-on-disconnect, 401 retry; client id from VITE_GOOGLE_CLIENT_ID only
   env.ts         defensive VITE_* access (Google client id / redirect)
   compute/       shifts.ts · food.ts · wage.ts · status.ts · balance.ts · profit.ts · weekly.ts (+ *.test.ts)
 src/components/  UI kit + shell (AppShell, BottomNav, SideNav, BackButtonHandler, LockGate, PageHeader, FormScaffold, PeriodSelector + PeriodPicker, …)
@@ -65,12 +69,14 @@ print stylesheet (which hides `nav`) drops it on paper. Focused **forms** use `F
 ## Data model (Dexie, all keyed on UUID `id`)
 
 - **buildings** — `id, ownerId?, location?, startDate?, endDate?, ratePerSqft?, status, photoThumb?, notes?`.
-  **No stored name** — the display name is **derived** as `"{owner.name} - {location}"` via
-  `buildingName()` in `select.ts`, so editing the owner or location updates it everywhere.
-- **molds** (one mold = one floor) — `id, buildingId, floorName, order, startDate?, endDate?, sqft?,
-  billAmount?, billPdfLink?, workStatus, paymentStatus, notes?`
+  `startDate`/`endDate` are derived from mold dates except for a manually completed/closed building's
+  stamped `endDate`. **No stored name** — the display name is **derived** as `"{owner.name} - {location}"`
+  via `buildingName()` in `select.ts`, so editing the owner or location updates it everywhere.
+- **molds** (one mold = one floor) — `id, buildingId, floorName, order, startDate?, completedDate?, removedDate?, sqft?,
+  billAmount?, billPdfLink?, bill?: MoldBill, workStatus, paymentStatus, notes?`. The in-app measurement bill is
+  stored inline; `billAmount`/`sqft` are synchronized from its calculated totals.
 - **workers** — `id, name, type(Helper|Carpenter|Outsider), wageHistory[], phone?, active, photoThumb?,
-  foodMode, foodBreakfast, foodLunch, foodPerDay?, foodPerWeek?, maxDaysPerWeek, notes?`.
+  foodMode, foodBreakfast, foodLunch, foodPerDay?, foodPerWeek?, maxDaysPerWeek, foodHistory?, notes?`.
   **`wageHistory` is `{ effectiveFrom, dailyWage }[]`** (effective-dated, §7) — read via
   `wageOnDate()` / `currentWage()` (`compute/wage.ts`), never `[0]`.
 - **owners** — `id, name, phone?, location?, photoThumb?, notes?`
@@ -78,7 +84,7 @@ print stylesheet (which hides `nav`) drops it on paper. Focused **forms** use `F
   blocks[], dayFraction, notes?`. A worker can't have the **same block twice on a date** — enforced
   in `repo.ts` (`blocksTakenOnDay`/`assertNoBlockClash`) and surfaced in the form.
 - **syncedTransactions** — `id (the txn UUID), date, dateTime?, amount, direction, txnType?,
-  subCategory (our mapped type), typeName? (raw source name), importFingerprint?, description?,
+  subCategory (our mapped type), typeName? (raw source name), importFingerprint?, description?, tags?,
   lastSeenAmount, assignmentStatus(unassigned|assigned|needsReview), buildingId?, moldId?, workerId?,
   materialDescription?, otherExpenseType?`
 - **categoryMap** — `id, sourceName, type` (txn sub-category NAME → our `SubCategory`)
@@ -86,16 +92,20 @@ print stylesheet (which hides `nav`) drops it on paper. Focused **forms** use `F
 - **settings** (single row `id:'app'`) — shift blocks, default food, `collectAlertDays`, `weekStartsOn`,
   `encryptBackup?` (default true — controls Export/Import AND Google Drive backup encryption),
   `theme?` ('light'|'dark', default 'dark' — UI theme, applied via the `dark` class on <html>; see "Theme"),
-  `appLock { enabled, method('pin'|'biometric'), pinHash?, salt?, webauthnCredId?, relockMinutes? }`
+  `appLock { enabled, method('pin'|'biometric'), pinHash?, salt?, webauthnCredId?, relockMinutes? }`,
+  `driveEmail?`, `lastDriveSyncAt?`; `googleClientId?` is deprecated and unused.
 
 > **No `dailyFood` table.** Food is day-wise but **computed live** (group attendance by worker+date,
 > union the blocks) — identical result to a materialized store, no denormalization to keep in sync.
 > See "Why" below. Codes (short slugs) were removed from buildings/workers/owners — assignment is by
 > selecting the entity in-app.
 
-**Dexie v2 migration** (`db.ts`): drops `name`/`code` from buildings, `code` from workers/owners,
-converts the old single `dailyWage` → `wageHistory: [{ effectiveFrom: <created date>, dailyWage }]`,
-and adds the `categoryMap` table + an `importFingerprint` index.
+**Dexie migrations** (`db.ts`): the current database schema is **v3**. The v2 migration drops
+stored building names/codes, converts the old single `dailyWage` to effective-dated `wageHistory`,
+and adds `categoryMap` plus the `importFingerprint` index. The v3 migration splits the mold work
+lifecycle into `startDate`, `completedDate`, and `removedDate`, and renames the old
+`Done/Removed` state to `Material Removed`. The app's JSON backup version is separately defined
+as v2 in `backup.ts`; do not confuse it with the Dexie schema version.
 
 ## Core business logic
 
@@ -137,8 +147,9 @@ greatest `effectiveFrom ≤ date` (fallback: earliest rate). Editing a wage **ap
 2. **Building labour comes from attendance** (effective-dated wage), not from `Wage` transactions.
 3. **Wage/Advance/Food transactions are cash settlement** (balance only), never re-added as cost.
 
-`compute/weekly.ts` builds the payroll register: per worker per Mon–Sun day-fractions, totals, wage
-(per-day at the effective rate, with a `wageChangedMidWeek` flag), food, paid (txns dated that week),
+`compute/weekly.ts` builds the payroll register: per-worker day fractions for the configured week
+(Monday–Sunday by default), totals, wage (per-day at the effective rate, with a `wageChangedMidWeek` flag),
+food, paid (transactions dated that week),
 current, previous balance (cumulative before the week), final balance. **`screens/Weekly.tsx`** renders
 this wide table with week prev/next. **Only workers with attendance that week (`totalDays > 0`) are
 listed**; a "Show all active workers" toggle reveals everyone (incl. zero-day workers carrying a
@@ -184,12 +195,15 @@ breakdown; the chosen `Period` (`compute`/`dates.ts` helpers) scopes those figur
 
 Status and dates stay in sync **both directions** and auto-advance as real dates arrive.
 
-- **Date → status** (pure, in `status.ts`): building `Yet to Start / In Progress / Completed` from
-  start/end dates; **On Hold / Closed are manual and win** (`deriveBuildingStatus` returns null).
-  Molds mirror this on their own dates (`deriveMoldWorkStatus`). **Mold payment status is NOT
-  date-driven** — `deriveMoldPaymentStatus(bill, received)` → Not Billed / Billed / Partly Paid / Paid.
-- **Status → date** (`datesForStatusChange` / `moldDatesForStatusChange`): the forms apply these when
-  the user picks a status (e.g. In Progress sets `startDate=today`; Completed sets `endDate=today`).
+- **Date → status** (pure, in `status.ts`): mold `startDate / completedDate / removedDate` derive
+  `Not Started / In Progress / Completed / Material Removed`. Building work status rolls up from
+  molds; manual On Hold is preserved until work resumes, and manual Completed/Closed are terminal.
+  Mold payment status is independent of dates — `deriveMoldPaymentStatus` derives Not Billed /
+  Billed / Partly Paid / Paid from bill amount and assigned owner receipts.
+- **Status → date** (`buildingDatesForStatusChange` / `moldDatesForStatusChange`): forms set the
+  corresponding date when a status is selected. Mold In Progress sets `startDate`, Completed sets
+  `completedDate`, and Material Removed sets `removedDate`; manually completing/closing a building
+  stamps its `endDate`.
 - **Auto-advance** (`autoAdvance.runAutoAdvance`): on app load, at local midnight, and on foreground
   (`startDailyAutoAdvance`, mounted in `LockGate`), recompute and persist any changed status. A
   building **auto-Closes** when Completed AND every mold is Paid (`shouldAutoClose`). Forms call
@@ -231,10 +245,10 @@ Status and dates stay in sync **both directions** and auto-advance as real dates
 ## Statuses & dashboard
 
 - **Building:** `Yet to Start, In Progress, On Hold, Completed, Closed` (Closed = work done AND fully paid).
-- **Mold work:** `Not Started, In Progress, Done/Removed`. **Mold payment** (auto-derived): `Not Billed,
+- **Mold work:** `Not Started, In Progress, Completed, Material Removed`. **Mold payment** (auto-derived): `Not Billed,
   Billed, Partly Paid, Paid`.
 - **Dashboard** (`screens/Dashboard.tsx`): operational top first — active buildings (derived name,
-  current mold + statuses, running margin, "unpaid ₹X" badge), a **Go-collect** list (Done/Removed &
+  current mold + statuses, running margin, "unpaid ₹X" badge), a **Go-collect** list (Material Removed &
   not Paid past `collectAlertDays`, default 18, with aging), and a "transactions to assign: N" nudge —
   then the **money** section: total profit after overhead, receivables, money owed to workers, this
   week's wages, overhead, profit by building. Closed buildings are hidden from the top. The **overhead**
@@ -258,24 +272,22 @@ Status and dates stay in sync **both directions** and auto-advance as real dates
   redirects to `/`; on Home the first Back shows a "Press back again to exit" toast and a second Back
   within ~2s calls `exitApp()` (Android). In-app history depth is read from `history.state.idx` (React
   Router v6) for reliable WebView detection.
-- **Google Drive** (`drive.ts`): **encrypted, app-private backup** of THIS app's own data into the user's
-  own Drive. Enabled once a client id exists — `VITE_GOOGLE_CLIENT_ID` (the spec's "one shared app Client
-  ID") or an optional per-device override in **Settings → Data** (`settings.googleClientId`, applied via
-  `setDriveClientId()`, synced at boot in `LockGate`); `driveConfigured()` gates the UI. Auth is the **GIS
-  token client** with scope `openid email profile https://www.googleapis.com/auth/drive.appdata`. The token
-  is **in-memory only** (expiry tracked with a 5s skew), `connectDrive()` fetches userinfo (email shown +
-  stored as `settings.driveEmail`), `disconnectDrive()` **revokes** it, and `authedFetch()` **retries once
-  on 401** + maps the common 403s (API disabled / missing scope) to actionable messages. Backup/restore
-  prompt for a **passphrase (min 8)** and run through the **encrypted envelope** (`buildBackupEnvelope()` /
-  `restoreFromText()`), uploading the single fixed file `construction-backup.json.enc` to the hidden
-  **`appDataFolder`** (overwritten in place; `parents:['appDataFolder']`). Before overwriting, the existing
-  backup is downloaded and the passphrase **verified** (`peekDriveBackupText()` + `verifyEnvelopePassphrase()`)
-  so a typo can't lock the next restore. `appDataFolder` is **isolated per OAuth client**, so this can never
-  collide with the finance app's own app-data. **Finance import stays a manual local-file step** on the Sync
-  screen (the appData scope can't see other apps' files, so the Drive Picker was removed). On **native** the
-  GIS flow can't run in a WebView yet, so Drive shows an honest "use the web app / Export to a file" message;
-  `public/oauth-redirect.html` + `VITE_OAUTH_REDIRECT_URL` are staged for the future Android Custom-Tab flow.
-  All actions report success/failure through **toasts** — never silently.
+- **Google Drive** (`drive.ts`): backup/restore for THIS app's data in the user's private Drive
+  `appDataFolder`, using only the `drive.appdata` scope. `driveConfigured()` requires
+  `VITE_GOOGLE_CLIENT_ID`; there is no in-app or per-device client-ID setting (`settings.googleClientId`
+  is deprecated and retained only for old stored rows). Web/PWA sign-in uses Google Identity Services;
+  Android uses a Chrome Custom Tab and returns through `public/oauth-redirect.html` to the
+  `app.centering.manager://oauth-success` deep link. Native sign-in also requires
+  `VITE_OAUTH_REDIRECT_URL` to point to the hosted redirect page. The shared app client ID identifies
+  the application; users authenticate to their own Google accounts. Tokens are **in-memory only**
+  (expiry tracked with a 5s skew); `connectDrive()` fetches profile information, `disconnectDrive()`
+  revokes the token, and `authedFetch()` retries once on 401 and maps common 403 errors. Backup and
+  restore honor `settings.encryptBackup`: encrypted backups use a passphrase (minimum 8 characters)
+  and the app envelope; when encryption is off, Drive stores plain JSON after a warning. The fixed
+  backup file is `construction-backup.json.enc` in `appDataFolder`. Before replacing an existing
+  encrypted backup, the app verifies the passphrase so a typo cannot overwrite the only restorable
+  copy. Finance import remains a separate local-file operation on the Sync screen; the app does not
+  read another app's private Drive data. Drive actions report success/failure through toasts.
 - **Export / Import** (`backup.ts` + `files.ts`): there is **no separate local backup/restore** — data already
   persists in IndexedDB. **Settings → Data** offers **Export** and **Import** plus an **"Encrypt backup /
   export"** toggle (`settings.encryptBackup`, default ON; turning it OFF shows a warning that the file will
@@ -306,7 +318,8 @@ both themes work without per-component overrides.
 - **Web (Vercel):** import the repo (Vite preset); push to `main` → auto-build & deploy. `vercel.json`
   adds the SPA fallback rewrite.
 - **Android APK (Capacitor + GitHub Actions):** `.github/workflows/build-apk.yml` → Node 20 / JDK 17 /
-  Android SDK → `npm install` (no lockfile committed) → `npm run build` → `npx cap add android`
+  Android SDK → `npm install` (a `package-lock.json` is present; the workflow currently uses `npm install`)
+  → `npm run build` → `npx cap add android`
   (`android/` not committed) → **decode signing keystore** (`ANDROID_KEYSTORE_B64` → `android/app/release.keystore`)
   → `scripts/patch-android.sh` (idempotent: SDK versions, INTERNET permission, OAuth deep-link, **version +
   signing**) → **`npx @capacitor/assets generate --android`** (adaptive launcher icons from `assets/` — must run
@@ -323,11 +336,12 @@ both themes work without per-component overrides.
   **both `debug` and `release` build types** — so every APK carries the **same signature**. With no keystore
   secret set the build still succeeds on the default debug key (no signature stability, but no breakage).
 - **Env vars / CI secrets:**
-  - `VITE_GOOGLE_CLIENT_ID`, `VITE_OAUTH_REDIRECT_URL` — encrypted Drive backup. `VITE_GOOGLE_CLIENT_ID` is the
-    shared app Client ID (a per-device id in **Settings → Data** overrides it); `VITE_OAUTH_REDIRECT_URL` points
-    at the hosted `public/oauth-redirect.html` (future Android Custom-Tab flow). In Google Cloud: one **Web** OAuth
-    client, **enable the Drive API**, add the **`drive.appdata`** scope. `VITE_*` ships in the client bundle (Vercel
-    "Sensitive = OFF"); read defensively via `env.ts` so the app builds/runs fine without them.
+  - `VITE_GOOGLE_CLIENT_ID`, `VITE_OAUTH_REDIRECT_URL` — optional Google Drive backup configuration.
+    The client ID is the shared public app identifier and is read from the build environment only; there
+    is no Settings override. The redirect URL points to the hosted `public/oauth-redirect.html` and is
+    required for Android Custom-Tab sign-in. In Google Cloud, configure a Web OAuth client, enable the
+    Drive API, and allow the `drive.appdata` scope. `VITE_*` values ship in the client bundle (they are
+    not secrets); `env.ts` reads them defensively so builds work when Drive is not configured.
   - **Android signing secrets** (GitHub repo → Settings → Secrets → Actions): `ANDROID_KEYSTORE_B64` (base64 of the
     `.jks`/`.keystore`), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Generate once with
     `keytool` and keep them forever — re-generating the key changes the signature and breaks in-place updates.
@@ -374,21 +388,19 @@ both themes work without per-component overrides.
 
 ## Known limitations & roadmap
 
-- **Google Drive (web) is built but unverified end-to-end** — encrypted backup to `appDataFolder` needs a
-  real Google client id (`VITE_GOOGLE_CLIENT_ID` or a per-device id in **Settings → Data**) + OAuth consent
-  with the `drive.appdata` scope; the GIS/OAuth flow couldn't be exercised in CI/headless.
-- **Android Drive sign-in is deferred** — GIS won't run in a WebView, so native shows an honest "use the web
-  app / local backup" message. The Chrome-Custom-Tab + deep-link flow (`public/oauth-redirect.html`,
-  `app.centering.manager://oauth-success`, `@capacitor/browser`) is staged but not wired up yet.
-- **Reading the finance app's Drive backup is out of scope by design** — it lives in *that* app's own
-  `appDataFolder` (isolated per OAuth client). Finance import stays a manual local-file step until a shared
-  Client ID or a common visible file is introduced later.
+- **Google Drive sign-in and backup (web and Android) are implemented but unverified end-to-end** — testing
+  requires a configured `VITE_GOOGLE_CLIENT_ID`, OAuth consent/API setup, a hosted redirect page for Android,
+  and real browser/device verification. Web uses GIS; Android uses the Custom-Tab/deep-link flow.
+- **Reading the finance app's Drive backup is out of scope by design** — that app's private Drive data is
+  not accessible through this app's `drive.appdata` integration. Finance import remains a manual local-file step.
 - **Native biometric is unverified on-device** — the web WebAuthn path is testable; the APK path uses a
   Capacitor plugin that needs a real device/build to confirm.
 - `decryptFlexible()` is heuristic until validated against a **real encrypted** txn export.
-- Main web chunk is ~195 KB gzipped; the PDF libs (jspdf/jspdf-autotable/html2canvas) are **lazy, native-only**
-  chunks (loaded only when printing the weekly summary on the APK) and are kept out of the web PWA precache.
-  Route-level code-splitting of the main chunk is still a possible optimization.
+- The latest observed web build emitted a 701.90 kB main JS chunk (211.37 kB gzipped), above Vite's 500 kB
+  warning threshold, plus a warning that `compute/bill.ts` is both dynamically and statically imported. These
+  figures can change with dependencies/source updates; rerun `npm run build` before making performance claims.
+  The PDF libraries are lazy-loaded for native print and excluded from the web PWA precache. Route-level
+  code-splitting remains a possible optimization.
 - **Native weekly print + Android signing are unverified on-device** — they build and the web/typecheck/test
   paths pass, but the landscape-PDF share intent and the consistent-keystore in-place update need a real device
   + the four `ANDROID_*` secrets set in CI to confirm.
@@ -410,7 +422,7 @@ cd android && ./gradlew assembleDebug   # → android/app/build/outputs/apk/debu
 
 ---
 
-## Recent changes (session — bill/print refactor + payment popup)
+## Additional implementation notes: bills and transaction assignment
 
 ### Transaction tags
 `SyncedTransaction.tags?: string[]` stores the raw tags from the FinSight export. `sync.ts` parses
