@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -63,14 +64,24 @@ function audit(create: boolean) {
   const uid = getActiveUid()
   return { accountId: getActiveAccountId(), ...(create ? { createdAt: serverTimestamp(), createdBy: uid, deletedAt: null, deletedBy: null } : {}), updatedAt: serverTimestamp(), updatedBy: uid }
 }
-function clean(data: object) {
+function removeUndefined(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => item === undefined ? null : removeUndefined(item))
+  if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined).map(([key, item]) => [key, removeUndefined(item)]))
+  }
+  return value
+}
+function clean(data: object, deleteUndefined = false) {
   const { id: _id, accountId: _accountId, createdAt: _createdAt, createdBy: _createdBy, updatedAt: _updatedAt, updatedBy: _updatedBy, deletedAt: _deletedAt, deletedBy: _deletedBy, ...rest } = data as Record<string, unknown>
-  return rest
+  return Object.fromEntries(Object.entries(rest).flatMap(([key, value]) => {
+    if (value === undefined) return deleteUndefined ? [[key, deleteField()]] : []
+    return [[key, removeUndefined(value)]]
+  }))
 }
 export async function writeDomain(name: DomainCollection, id: string, data: object, options: { create?: boolean } = {}): Promise<void> {
   const ref = accountDocument(name, id)
   if (options.create) await setDoc(ref, { ...clean(data), id, ...audit(true) })
-  else await updateDoc(ref, { ...clean(data), ...audit(false) })
+  else await updateDoc(ref, { ...clean(data, true), ...audit(false) })
 }
 export async function writeDomainBatch(
   creates: { collection: DomainCollection; id: string; data: object }[],
@@ -79,7 +90,7 @@ export async function writeDomainBatch(
 ): Promise<void> {
   const batch = writeBatch(store())
   for (const row of creates) batch.set(accountDocument(row.collection, row.id), { ...clean(row.data), id: row.id, ...audit(true) })
-  for (const row of updates) batch.update(accountDocument(row.collection, row.id), { ...clean(row.data), ...audit(false) })
+  for (const row of updates) batch.update(accountDocument(row.collection, row.id), { ...clean(row.data, true), ...audit(false) })
   for (const row of deletes) {
     batch.update(accountDocument(row.collection, row.id), { deletedAt: serverTimestamp(), deletedBy: getActiveUid(), updatedAt: serverTimestamp(), updatedBy: getActiveUid() })
     if (row.collection === 'attendance' && row.attendance) {
@@ -115,7 +126,7 @@ export async function writeAttendanceWithBlocks(
     batch.set(doc(store(), 'attendanceBlocks', `${accountId}_${workerId}_${date}_${block}`), { accountId, workerId, date, block, attendanceId: id, createdBy: uid, createdAt: serverTimestamp() })
   }
   const ref = accountDocument('attendance', id), current = await getDoc(ref)
-  batch.set(ref, { ...clean(row), id, accountId, ...(current.exists() ? { createdAt: current.data().createdAt, createdBy: current.data().createdBy } : { createdAt: serverTimestamp(), createdBy: uid, deletedAt: null, deletedBy: null }), updatedAt: serverTimestamp(), updatedBy: uid }, { merge: true })
+  batch.set(ref, { ...clean(row, true), id, accountId, ...(current.exists() ? { createdAt: current.data().createdAt, createdBy: current.data().createdBy } : { createdAt: serverTimestamp(), createdBy: uid, deletedAt: null, deletedBy: null }), updatedAt: serverTimestamp(), updatedBy: uid }, { merge: true })
   await batch.commit()
 }
 export async function softDeleteAttendanceWithBlocks(id: string, workerId: string, date: string, blocks: number[]): Promise<void> {
@@ -135,5 +146,5 @@ export function watchSettings<T>(onValue: (settings: T | undefined) => void, onE
 }
 export async function saveSettings<T extends object>(settings: T): Promise<void> {
   const uid = getActiveUid(), ref = settingsRef(), current = await getDoc(ref)
-  await setDoc(ref, { ...clean(settings), id: 'app', accountId: getActiveAccountId(), createdAt: current.exists() ? current.data().createdAt : serverTimestamp(), createdBy: current.exists() ? current.data().createdBy : uid, updatedAt: serverTimestamp(), updatedBy: uid, deletedAt: null, deletedBy: null }, { merge: true })
+  await setDoc(ref, { ...clean(settings, true), id: 'app', accountId: getActiveAccountId(), createdAt: current.exists() ? current.data().createdAt : serverTimestamp(), createdBy: current.exists() ? current.data().createdBy : uid, updatedAt: serverTimestamp(), updatedBy: uid, deletedAt: null, deletedBy: null }, { merge: true })
 }

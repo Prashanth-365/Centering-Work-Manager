@@ -126,35 +126,41 @@ export function WorkerForm() {
       return
     }
     setSaving(true)
-    const wageNum = wage ? Number(wage) : 0
-    const common = {
-      name: name.trim(),
-      type,
-      phone: phone.trim() || undefined,
-      active,
-      photoThumb: photo,
-      notes: notes.trim() || undefined,
-      foodMode,
-      foodBreakfast: breakfast ? Number(breakfast) : 0,
-      foodLunch: lunch ? Number(lunch) : 0,
-      foodPerDay: perDay ? Number(perDay) : undefined,
-      foodPerWeek: perWeek ? Number(perWeek) : undefined,
-      maxDaysPerWeek: maxDays ? Number(maxDays) : 10,
-    }
-    if (editing && existing) {
-      await updateWorker(id!, common)
-      // Changing the displayed rate appends a new effective-dated entry (§7).
-      if (wageNum !== currentWage(existing)) {
-        await setWorkerWage(id!, wageNum, wageEffective || todayISO())
+    try {
+      const wageNum = wage ? Number(wage) : 0
+      const common = {
+        name: name.trim(),
+        type,
+        phone: phone.trim() || undefined,
+        active,
+        photoThumb: photo,
+        notes: notes.trim() || undefined,
+        foodMode,
+        foodBreakfast: breakfast ? Number(breakfast) : 0,
+        foodLunch: lunch ? Number(lunch) : 0,
+        foodPerDay: perDay ? Number(perDay) : undefined,
+        foodPerWeek: perWeek ? Number(perWeek) : undefined,
+        maxDaysPerWeek: maxDays ? Number(maxDays) : 10,
       }
-      navigate(`/workers/${id}`, { replace: true })
-    } else {
-      const newId = await createWorker({
-        ...common,
-        dailyWage: wageNum,
-        effectiveFrom: wageEffective || todayISO(),
-      })
-      navigate(`/workers/${newId}`, { replace: true })
+      if (editing && existing) {
+        await updateWorker(id!, common)
+        // Changing the displayed rate appends a new effective-dated entry (§7).
+        if (wageNum !== currentWage(existing)) {
+          await setWorkerWage(id!, wageNum, wageEffective || todayISO())
+        }
+        navigate(`/workers/${id}`, { replace: true })
+      } else {
+        const newId = await createWorker({
+          ...common,
+          dailyWage: wageNum,
+          effectiveFrom: wageEffective || todayISO(),
+        })
+        navigate(`/workers/${newId}`, { replace: true })
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not save worker')
+    } finally {
+      setSaving(false)
     }
   }
 

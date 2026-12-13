@@ -23,6 +23,7 @@ import { byId, buildingName } from '@/lib/select'
 import { formatDate } from '@/lib/dates'
 import { BUILDING_STATUSES } from '@/lib/constants'
 import type { BuildingStatus } from '@/lib/types'
+import { toast } from '@/lib/toast'
 
 export function BuildingForm() {
   const { id } = useParams()
@@ -83,22 +84,28 @@ export function BuildingForm() {
       return
     }
     setSaving(true)
-    const data = {
-      ownerId,
-      location: location.trim(),
-      ratePerSqft: rate ? Number(rate) : undefined,
-      status,
-      startDate: startDate || undefined,
-      endDate: endDate || undefined,
-      notes: notes.trim() || undefined,
-      photoThumb: photo,
-    }
-    if (editing) {
-      await updateBuilding(id!, data)
-      navigate(`/buildings/${id}`, { replace: true })
-    } else {
-      const newId = await createBuilding(data)
-      navigate(`/buildings/${newId}`, { replace: true })
+    try {
+      const data = {
+        ownerId,
+        location: location.trim(),
+        ratePerSqft: rate ? Number(rate) : undefined,
+        status,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
+        notes: notes.trim() || undefined,
+        photoThumb: photo,
+      }
+      if (editing) {
+        await updateBuilding(id!, data)
+        navigate(`/buildings/${id}`, { replace: true })
+      } else {
+        const newId = await createBuilding(data)
+        navigate(`/buildings/${newId}`, { replace: true })
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not save building')
+    } finally {
+      setSaving(false)
     }
   }
 
