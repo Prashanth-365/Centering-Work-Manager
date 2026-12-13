@@ -67,6 +67,29 @@ Push the repo and import it on Vercel (framework preset: **Vite**). `vercel.json
 the SPA rewrite so deep links (e.g. `/buildings/:id`) resolve to `index.html`. Build command
 `npm run build`, output `dist`. It runs on its own origin, separate from the transaction app.
 
+## Deploy (Firebase Hosting)
+
+Pushes to `main` automatically run `.github/workflows/deploy-firebase-hosting.yml`. The workflow
+installs the locked dependencies with `npm ci`, builds the Vite app into `dist/` with the Firebase
+client configuration and reCAPTCHA Enterprise site key, then deploys **Hosting only** to the
+`centering-manager` project. `firebase.json` serves `dist/` and rewrites SPA routes to `/index.html`.
+
+The workflow uses Google Cloud Workload Identity Federation (GitHub OIDC), not a downloaded
+service-account key. Configure a Workload Identity Provider restricted to this GitHub repository
+and the `main` branch, authorize it to impersonate a dedicated deploy service account, and grant
+that account only the Firebase Hosting deploy permission needed for this target (for example,
+Firebase Hosting Admin; do not grant Editor or Functions/Firestore deployment roles). Add these
+two GitHub Actions repository secrets:
+
+- `GCP_WORKLOAD_IDENTITY_PROVIDER` — full Workload Identity Provider resource name.
+- `GCP_SERVICE_ACCOUNT` — dedicated deploy service account email.
+
+The workflow also requires the existing `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`,
+`VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`, and `VITE_RECAPTCHA_ENTERPRISE_SITE_KEY`
+secrets. These `VITE_*` values are included in the public web bundle; never put service-account
+keys, private credentials, or `.env` files in the repository. This workflow does not deploy
+Firestore rules or Cloud Functions and does not change the Android APK workflow.
+
 ## How money is modelled (no double-counting)
 
 Two **separate** layers — see `src/lib/compute/`:
