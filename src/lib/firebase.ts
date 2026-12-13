@@ -1,5 +1,5 @@
 import { initializeApp, getApps } from 'firebase/app'
-import { CustomProvider, initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check'
+import { CustomProvider, initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check'
 import { getAuth } from 'firebase/auth'
 import {
   getFirestore,
@@ -54,5 +54,5 @@ if (app && Capacitor.isNativePlatform()) {
   })
 } else if (app && import.meta.env.PROD) {
   if (!RECAPTCHA_ENTERPRISE_SITE_KEY) throw new Error('Production App Check site key is not configured.')
-  initializeAppCheck(app, { provider: new ReCaptchaV3Provider(RECAPTCHA_ENTERPRISE_SITE_KEY), isTokenAutoRefreshEnabled: true })
+  initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(RECAPTCHA_ENTERPRISE_SITE_KEY), isTokenAutoRefreshEnabled: true })
 }
