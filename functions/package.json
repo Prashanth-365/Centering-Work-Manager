@@ -3,11 +3,14 @@
   "private": true,
   "main": "lib/index.js",
   "engines": {
-    "node": "20"
+    "node": "22"
   },
   "scripts": {
     "build": "tsc",
     "deploy": "npm run build && firebase deploy --only functions"
+  },
+  "overrides": {
+    "@firebase/database-compat": "2.1.7"
   },
   "dependencies": {
     "firebase-admin": "^13.0.2",
