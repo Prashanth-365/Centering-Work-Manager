@@ -262,12 +262,12 @@ export function WorkerForm() {
             )}
           </Field>
         </div>
-        {editing && existing && existing.wageHistory.length > 0 && (
+        {editing && existing && (existing.wageHistory ?? []).length > 0 && (
           <div className="space-y-1.5 border-t border-border pt-2">
             <p className="text-xs font-medium text-muted-foreground">
               Rate history · current {money(currentWage(existing))}/day
             </p>
-            {[...existing.wageHistory]
+            {[...(existing.wageHistory ?? [])]
               .sort((a, b) => (a.effectiveFrom < b.effectiveFrom ? 1 : -1))
               .map((w) =>
                 editEntry === w.effectiveFrom ? (
@@ -309,7 +309,7 @@ export function WorkerForm() {
                       <button
                         type="button"
                         onClick={() => setDelEntry(w.effectiveFrom)}
-                        disabled={existing.wageHistory.length <= 1}
+                        disabled={(existing.wageHistory ?? []).length <= 1}
                         className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive disabled:opacity-30"
                         aria-label="Delete rate"
                       >
