@@ -14,10 +14,10 @@ import { buildUpiPayUrl } from '@/lib/settlement'
 import { buildingName, byId } from '@/lib/select'
 import { todayISO } from '@/lib/dates'
 import { money } from '@/lib/format'
-import { isAndroid, isNative, launchUpiPayment, scanPayeeVpa } from '@/lib/native'
+import { CameraPermissionDeniedError, copyText, getInstalledUpiApps, isAndroid, isNative, launchUpiPayment, onAppStateChange, openCameraSettings, openUpiApp, scanPayeeVpa } from '@/lib/native'
 import { workerBalance } from '@/lib/compute/balance'
 import type { WeekStart } from '@/lib/dates'
-import { QrCode } from 'lucide-react'
+import { Copy, QrCode, Send } from 'lucide-react'
 import type { SettlementSource, SettlementStatus, SubCategory, SyncedTransaction } from '@/lib/types'
 import { toast } from '@/lib/toast'
 
@@ -42,6 +42,12 @@ export function PaymentEntry() {
   const [note, setNote] = React.useState('')
   const [vpa, setVpa] = React.useState(params.get('vpa') || '')
   const [payeeName, setPayeeName] = React.useState(params.get('payeeName') || '')
+  const [upiApps, setUpiApps] = React.useState<{ packageName: string; name: string }[]>([])
+  const [selectedUpiApp, setSelectedUpiApp] = React.useState('')
+  const [cameraDenied, setCameraDenied] = React.useState(false)
+  const [manualAppOpened, setManualAppOpened] = React.useState(false)
+  const [manualAppReturned, setManualAppReturned] = React.useState(false)
+  const manualAppOpenedRef = React.useRef(false)
   const [saving, setSaving] = React.useState(false)
   const worker = workers.find((item) => item.id === workerId)
   const attendance = useAttendanceForWorker(workerId)
@@ -51,6 +57,67 @@ export function PaymentEntry() {
   const currentBalance = worker ? workerBalance(worker, attendance, confirmedWorkerTransactions, (settings.weekStartsOn ?? 1) as WeekStart).balance : undefined
   const fields = SUBCATEGORY_FIELDS[category] ?? []
   const onlineSource: SettlementSource = params.get('upi') === '1' && isAndroid() && vpa ? 'upiInApp' : 'manualOnline'
+
+  React.useEffect(() => {
+    if (!isAndroid()) return
+    void getInstalledUpiApps().then((apps) => {
+      setUpiApps(apps)
+      const saved = localStorage.getItem('preferred-upi-package')
+      setSelectedUpiApp(saved && apps.some((app) => app.packageName === saved) ? saved : apps[0]?.packageName ?? '')
+    }).catch(() => setUpiApps([]))
+  }, [])
+
+  React.useEffect(() => onAppStateChange((active) => {
+    if (active && manualAppOpenedRef.current) setManualAppReturned(true)
+  }), [])
+
+  async function copyPaymentValue(value: string, label: string) {
+    try { await copyText(value); toast.success(`${label} copied.`) }
+    catch { toast.error(`Could not copy ${label.toLowerCase()}.`) }
+  }
+
+  async function openManualUpiApp() {
+    if (!vpa.trim()) { toast.error('Enter the worker’s UPI ID first.'); return }
+    if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) { toast.error('Enter an amount greater than zero.'); return }
+    try {
+      await copyText(vpa.trim())
+      toast.success('UPI ID copied. Paste it in the UPI app and enter the amount shown here.')
+      if (selectedUpiApp) {
+        try { localStorage.setItem('preferred-upi-package', selectedUpiApp) } catch { /* app preference is optional */ }
+        manualAppOpenedRef.current = true
+        setManualAppOpened(true)
+        await openUpiApp(selectedUpiApp)
+      } else {
+        toast.info('Open a UPI app, paste the copied UPI ID, and enter the amount shown here.')
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not copy the UPI ID.')
+      return
+    }
+  }
+
+  function continueToPaymentConfirmation() {
+    const entityId = fields.includes('worker') ? workerId : ''
+    navigate(`/payments/confirm?${new URLSearchParams({ category, workerId, buildingId, moldId, material, otherType, amount, date, note, vpa: vpa.trim(), payeeName, entityId, source: 'manualOnline', upi: '1', suggestion: 'pending' }).toString()}`)
+  }
+
+  async function tryOneTapPayment() {
+    try {
+      const result = await launchUpiPayment(buildUpiPayUrl({ upiId: vpa, name: payeeName || worker?.name || '', amount: Number(amount), note }))
+      const response = [result.status, result.response].filter(Boolean).join(' ')
+      if (/fail|cancel|error/i.test(response)) {
+        toast.info('The UPI app did not complete this request. Continue with the manual copy-and-open option.')
+        await openManualUpiApp()
+        return
+      }
+      const suggestion = /success|submitted/i.test(response) ? 'success' : 'pending'
+      const entityId = fields.includes('worker') ? workerId : ''
+      navigate(`/payments/confirm?${new URLSearchParams({ category, workerId, buildingId, moldId, material, otherType, amount, date, note, vpa, payeeName, entityId, source: 'upiInApp', upi: '1', suggestion }).toString()}`)
+    } catch {
+      toast.info('No UPI app handled the one-tap request. Continue with the manual copy-and-open option.')
+      await openManualUpiApp()
+    }
+  }
 
   async function save(status: SettlementStatus, source = mode === 'cash' ? 'manualCash' : onlineSource) {
     const value = Number(amount)
@@ -94,14 +161,10 @@ export function PaymentEntry() {
         await save('confirmed', 'manualCash')
         toast.success('Cash payment recorded.')
         navigate('/payments', { replace: true })
-      } else if (params.get('upi') === '1' && isAndroid() && vpa) {
-        const url = buildUpiPayUrl({ vpa, name: payeeName || worker?.name || '', amount: Number(amount), note })
-        const result = await launchUpiPayment(url)
-        const returnedResponse = [result.status, result.response].filter(Boolean).join(' ')
-        const suggested = /success|submitted/i.test(returnedResponse) ? 'success' : /fail|cancel/i.test(returnedResponse) ? 'failed' : 'pending'
-        navigate(`/payments/confirm?${new URLSearchParams({ category, workerId, buildingId, moldId, material, otherType, amount, date, note, vpa, payeeName, entityId, source: 'upiInApp', upi: '1', suggestion: suggested }).toString()}`)
+      } else if (params.get('upi') === '1') {
+        if (manualAppReturned) continueToPaymentConfirmation()
+        else await openManualUpiApp()
       } else {
-        if (params.get('upi') === '1' && !isAndroid()) toast.info('UPI auto-launch is Android-only. Continue to log this as a manual online payment.')
         navigate(`/payments/confirm?${new URLSearchParams({ category, workerId, buildingId, moldId, material, otherType, amount, date, note, vpa, payeeName, entityId, source: onlineSource, suggestion: 'pending' }).toString()}`)
       }
     } catch (error) {
@@ -109,7 +172,7 @@ export function PaymentEntry() {
     } finally { setSaving(false) }
   }
 
-  return <FormScaffold title="Record payment" subtitle="Admin payment entry" onSubmit={submit} submitting={saving} submitLabel={mode === 'cash' ? 'Save confirmed cash' : params.get('upi') === '1' ? 'Continue to UPI' : 'Continue'}>
+  return <FormScaffold title="Record payment" subtitle="Admin payment entry" onSubmit={submit} submitting={saving} submitLabel={mode === 'cash' ? 'Save confirmed cash' : params.get('upi') === '1' ? manualAppReturned ? 'Continue to payment confirmation' : 'Copy UPI ID and open app' : 'Continue to confirm'}>
     <div className="space-y-3">
       <Field label="Category"><Select value={category} onValueChange={(value) => { const next = value as SubCategory; setCategory(next); if (next === 'OwnerReceipt') setMode('cash'); setWorkerId(''); setBuildingId(''); setMoldId('') }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{(['OwnerReceipt','Wage','Advance','Food','Transport','Rent','Material','OtherExpense'] as SubCategory[]).map((value) => <SelectItem key={value} value={value}>{value}</SelectItem>)}</SelectContent></Select></Field>
       {fields.includes('worker') && <Field label="Worker"><Combobox value={workerId} onChange={(value) => { const id = value ?? ''; setWorkerId(id); const found = workers.find((item) => item.id === id); setVpa(found?.vpa ?? ''); setPayeeName(found?.payeeName ?? found?.name ?? '') }} options={workers.map((item) => ({ value: item.id, label: item.name, sublabel: item.type }))} placeholder="Select worker" /></Field>}
@@ -117,13 +180,14 @@ export function PaymentEntry() {
       {fields.includes('materialDescription') && <Field label="Material / payee"><Input value={material} onChange={(e) => setMaterial(e.target.value)} required /></Field>}
       {fields.includes('otherExpenseType') && <Field label="Expense type"><Combobox value={otherType} onChange={(value) => setOtherType(value ?? '')} options={otherTypes.map((item) => ({ value: item.name, label: item.name }))} placeholder="Select type" /></Field>}
       <Field label="Settlement"><Select value={category === 'OwnerReceipt' ? 'cash' : mode} onValueChange={(value) => setMode(value as 'cash'|'online')}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="cash">Cash — confirmed immediately</SelectItem><SelectItem value="online" disabled={category === 'OwnerReceipt'}>Online — status required</SelectItem></SelectContent></Select></Field>
-      {params.get('upi') === '1' && workerId && !worker?.vpa && <p className="text-xs text-amber-700">No VPA is saved for this worker. Enter one below or select another worker.</p>}
-      {mode === 'online' && <><Field label="Payee VPA (optional)"><Input value={vpa} onChange={(e) => setVpa(e.target.value)} /></Field><Field label="Payee name"><Input value={payeeName} onChange={(e) => setPayeeName(e.target.value)} /></Field>{!isNative() && params.get('upi') === '1' && <p className="text-xs text-muted-foreground">UPI auto-launch is Android-only; this will be logged as a manual online payment.</p>}</>}
+      {params.get('upi') === '1' && workerId && !worker?.vpa && <p className="text-xs text-amber-700">No UPI ID is saved for this worker. Enter one below or select another worker.</p>}
+      {mode === 'online' && <><Field label="UPI ID"><Input value={vpa} onChange={(e) => setVpa(e.target.value)} autoCapitalize="none" /></Field><Field label="Payee name"><Input value={payeeName} onChange={(e) => setPayeeName(e.target.value)} /></Field></>}
       <div className="grid grid-cols-2 gap-3"><Field label="Amount"><Input type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required /></Field><Field label="Date"><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} required /></Field></div>
+      {params.get('upi') === '1' && <div className="space-y-2 rounded-lg border border-border p-3"><p className="text-xs text-muted-foreground">Manual payment is the reliable route: copy the UPI ID, open a UPI app, paste it, enter the amount, then return to confirm.</p><div className="flex items-center justify-between gap-2"><div className="min-w-0"><p className="text-xs text-muted-foreground">UPI ID</p><p className="break-all font-medium">{vpa || 'Enter UPI ID above'}</p></div><Button type="button" variant="outline" size="sm" disabled={!vpa} onClick={() => void copyPaymentValue(vpa.trim(), 'UPI ID')}><Copy />Copy</Button></div><div className="flex items-center justify-between gap-2"><div><p className="text-xs text-muted-foreground">Amount</p><p className="font-medium">{amount ? money(Number(amount)) : 'Enter amount above'}</p></div><Button type="button" variant="outline" size="sm" disabled={!amount} onClick={() => void copyPaymentValue(amount, 'Amount')}><Copy />Copy amount</Button></div>{isAndroid() && upiApps.length > 0 && <><Field label="UPI app"><Select value={selectedUpiApp} onValueChange={setSelectedUpiApp}><SelectTrigger><SelectValue placeholder="Choose installed app" /></SelectTrigger><SelectContent>{upiApps.map((app) => <SelectItem key={app.packageName} value={app.packageName}>{app.name}</SelectItem>)}</SelectContent></Select></Field><Button type="button" className="w-full" disabled={!vpa || !selectedUpiApp} onClick={() => void openManualUpiApp()}>Copy UPI ID and open app</Button></>}{manualAppReturned && <p className="text-xs text-muted-foreground">Welcome back. Record the payment result below.</p>}<Button type="button" variant="outline" className="w-full" disabled={!vpa} onClick={continueToPaymentConfirmation}>Continue to payment confirmation</Button>{!isAndroid() && <p className="text-xs text-muted-foreground">Copy the UPI ID and amount, then pay using your UPI app.</p>}<p className="text-xs text-muted-foreground">One-tap payment works only in some UPI apps and for smaller amounts. Manual payment remains available. Payment confirmation is not automatic.</p></div>}
       <Field label="Note"><Input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
-      {params.get('upi') === '1' && isNative() && <Button type="button" variant="outline" className="w-full" onClick={async () => { try { setVpa(await scanPayeeVpa()); toast.success('VPA read from QR. Verify before paying.') } catch (error) { toast.error(error instanceof Error ? error.message : 'QR scan failed.') } }}><QrCode className="size-4"/>Scan payee QR</Button>}
+      {params.get('upi') === '1' && isNative() && <><Button type="button" variant="outline" className="w-full" onClick={async () => { try { setVpa(await scanPayeeVpa()); setCameraDenied(false); toast.success('UPI ID read from QR. Verify before paying.') } catch (error) { if (error instanceof CameraPermissionDeniedError) setCameraDenied(true); else toast.error(error instanceof Error ? error.message : 'QR scan failed.') } }}><QrCode className="size-4"/>Scan UPI QR</Button>{cameraDenied && <div className="space-y-2"><p className="text-sm text-destructive">Camera permission was denied. Enable Camera for this app in system settings, or enter the UPI ID manually.</p><Button type="button" variant="outline" onClick={() => void openCameraSettings().catch(() => toast.error('Could not open app settings.'))}>Open app settings</Button></div>}</>}
       {worker && <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs"><p>Confirmed balance: {money(currentBalance ?? 0)}</p><p>Provisional payments not deducted: {money(provisionalTotal)}</p>{provisionalTotal > 0 && <p className="mt-1 font-medium">Check pending payments before sending another payment.</p>}</div>}
-      {params.get('upi') === '1' && <p className="text-xs text-muted-foreground">On Android, the UPI app chooser launches before you declare the outcome. Returned status is only a suggestion; your choice controls whether it counts.</p>}
+      {params.get('upi') === '1' && isAndroid() && vpa && <Button type="button" variant="outline" className="w-full" onClick={() => void tryOneTapPayment()}><Send />Try UPI app (best effort)</Button>}
     </div>
   </FormScaffold>
 }

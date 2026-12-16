@@ -9,6 +9,22 @@ The app uses Firebase Authentication, Cloud Functions, and Firestore for account
 It never modifies the transaction app — it only *reads* that app's exported backup and assigns
 the `Construction` transactions here.
 
+## UPI payments on Android
+
+Worker payments use the manual route by default: copy the worker's UPI ID, open an installed UPI
+app, paste the ID, enter the displayed amount, and return to record the verified outcome. A
+best-effort one-tap UPI intent is also available, but support varies by app and amount; a returned
+app status is not proof of payment. QR scanning requests Android camera permission. If permission
+is denied, enable Camera for the app in Android system settings or enter the UPI ID manually.
+
+Before release, verify on a real Android device: first scan shows the system permission prompt;
+granting opens the camera scanner; denying shows the explanation and settings button; permanently
+denying allows Camera to be enabled from app settings; scanning both a `upi://pay` QR and a plain
+`name@bank` QR fills only the UPI ID; detected UPI apps open to their home screens after the bare
+UPI ID is copied; the amount copies independently; returning from the UPI app exposes Success,
+Pending, and Failed confirmation; and unsupported/failed one-tap requests leave manual payment
+available. Also test a manual payment above ₹2,000. Web tests do not exercise these native flows.
+
 ## Stack
 
 - React + Vite + TypeScript

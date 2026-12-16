@@ -50,17 +50,21 @@ describe('settlement helpers', () => {
     expect(confirmedTransactions([txn(), txn({ id: 'confirmed', status: 'confirmed' }), txn({ id: 'legacy', status: undefined })]).map((row) => row.id)).toEqual(['confirmed', 'legacy'])
   })
 
-  it('extracts VPA from UPI payment QR text only', () => {
+  it('extracts a bare UPI ID from a UPI payment QR or plain-ID QR', () => {
     expect(extractVpaFromUpiUri('upi://pay?pa=ravi%40okbank&pn=Ravi')).toBe('ravi@okbank')
+    expect(extractVpaFromUpiUri('upi://pay?pa=9999999999@slc&pn=Ravi')).toBe('9999999999@slc')
+    expect(extractVpaFromUpiUri('9999999999@slc')).toBe('9999999999@slc')
     expect(extractVpaFromUpiUri('https://example.com/?pa=ravi%40okbank')).toBeUndefined()
+    expect(extractVpaFromUpiUri('not a UPI ID')).toBeUndefined()
   })
 
-  it('builds an encoded UPI pay URL in INR', () => {
-    const url = new URL(buildUpiPayUrl({ vpa: 'ravi@okbank', name: 'Ravi & Sons', amount: 1250, note: 'Wage March' }))
-    expect(url.protocol).toBe('upi:')
-    expect(url.hostname).toBe('pay')
-    expect(url.searchParams.get('pn')).toBe('Ravi & Sons')
-    expect(url.searchParams.get('tn')).toBe('Wage March')
-    expect(url.searchParams.get('cu')).toBe('INR')
+  it('keeps literal @ in pa and encodes only the text parameters', () => {
+    const payUrl = buildUpiPayUrl({ upiId: '9999999999@slc', name: 'Ravi Kumar', amount: 1250, note: 'Wage July' })
+    expect(payUrl).toContain('pa=9999999999@slc')
+    expect(payUrl).not.toContain('pa=9999999999%40slc')
+    expect(payUrl).toContain('pn=Ravi%20Kumar')
+    expect(payUrl).toContain('am=1250.00&cu=INR')
+    expect(payUrl).toContain('tn=Wage%20July')
+    expect(extractVpaFromUpiUri(payUrl)).toBe('9999999999@slc')
   })
 })

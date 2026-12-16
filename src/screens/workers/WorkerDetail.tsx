@@ -73,7 +73,7 @@ export function WorkerDetail() {
         back
         actions={
           <>
-            <Button asChild size="sm"><Link to={`/payments/new?${new URLSearchParams({ upi: worker.vpa ? '1' : '0', category: 'Wage', workerId: worker.id, vpa: worker.vpa ?? '', payeeName: worker.payeeName || worker.name, amount: String(Math.max(0, bal.balance)) }).toString()}`}><Send className="size-4"/>Pay</Link></Button>
+            <Button asChild size="sm"><Link to={`/payments/new?${new URLSearchParams({ upi: '1', category: 'Wage', workerId: worker.id, vpa: worker.vpa ?? '', payeeName: worker.payeeName || worker.name, amount: String(Math.max(0, bal.balance)) }).toString()}`}><Send className="size-4"/>Pay</Link></Button>
             <Button asChild variant="ghost" size="icon">
               <Link to={`/workers/${worker.id}/edit`} aria-label="Edit">
                 <Pencil className="size-5" />

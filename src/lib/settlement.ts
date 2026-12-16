@@ -101,20 +101,24 @@ export function reconcileImportedTransaction(bank: ReconciliationBankTxn, paymen
 }
 
 export function extractVpaFromUpiUri(value: string): string | undefined {
+  const input = value.trim()
+  const isUpiId = /^[^\s@:/?&=]+@[^\s@:/?&=]+$/
+  if (isUpiId.test(input)) return input
   try {
-    const uri = new URL(value.trim())
-    if (uri.protocol.toLowerCase() !== 'upi:' || uri.hostname.toLowerCase() !== 'pay') return undefined
-    const vpa = uri.searchParams.get('pa')?.trim()
-    return vpa && /^[^\s@]+@[^\s@]+$/.test(vpa) ? vpa : undefined
+    if (!/^upi:\/\/pay(?:\?|$)/i.test(input)) return undefined
+    const query = input.slice(input.indexOf('?') + 1)
+    const pa = query.split('&').find((param) => param.split('=', 1)[0] === 'pa')
+    const upiId = pa ? decodeURIComponent(pa.slice(pa.indexOf('=') + 1).replace(/\+/g, ' ')).trim() : undefined
+    return upiId && isUpiId.test(upiId) ? upiId : undefined
   } catch {
     return undefined
   }
 }
 
-export function buildUpiPayUrl(input: { vpa: string; name: string; amount: number; note: string }): string {
-  const vpa = input.vpa.trim()
-  if (!/^[^\s@]+@[^\s@]+$/.test(vpa)) throw new Error('Enter a valid VPA.')
+export function buildUpiPayUrl(input: { upiId: string; name: string; amount: number; note: string }): string {
+  const upiId = input.upiId.trim()
+  if (!/^[^\s@]+@[^\s@]+$/.test(upiId)) throw new Error('Enter a valid UPI ID.')
   if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error('Enter an amount greater than zero.')
-  const query = new URLSearchParams({ pa: vpa, pn: input.name.trim(), am: input.amount.toFixed(2), cu: 'INR', tn: input.note.trim() })
-  return `upi://pay?${query.toString()}`
+  const textParam = (value: string) => encodeURIComponent(value.trim()).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
+  return `upi://pay?pa=${upiId}&pn=${textParam(input.name)}&am=${input.amount.toFixed(2)}&cu=INR&tn=${textParam(input.note)}`
 }

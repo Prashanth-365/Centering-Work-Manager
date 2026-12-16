@@ -2,11 +2,26 @@
 // web fallback), so screens can call them unconditionally.
 import { App } from '@capacitor/app'
 import { Capacitor, registerPlugin } from '@capacitor/core'
+import { Clipboard } from '@capacitor/clipboard'
 import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning'
 import { extractVpaFromUpiUri } from './settlement'
 
+export interface InstalledUpiApp {
+  packageName: string
+  name: string
+}
+
+export class CameraPermissionDeniedError extends Error {
+  constructor() {
+    super('Camera permission was denied. Enable Camera for this app in system settings, or enter the UPI ID manually.')
+    this.name = 'CameraPermissionDeniedError'
+  }
+}
+
 interface UpiIntentPlugin {
   launch(options: { url: string }): Promise<{ response?: string; status?: string; txnId?: string; approvalRefNo?: string; txnRef?: string; activityResultCode?: number }>
+  getInstalledUpiApps(): Promise<{ apps: InstalledUpiApp[] }>
+  openUpiApp(options: { packageName: string }): Promise<void>
 }
 
 const UpiIntent = registerPlugin<UpiIntentPlugin>('UpiIntent')
@@ -24,18 +39,61 @@ export async function launchUpiPayment(url: string) {
   return UpiIntent.launch({ url })
 }
 
+export async function getInstalledUpiApps(): Promise<InstalledUpiApp[]> {
+  if (!isAndroid()) return []
+  return (await UpiIntent.getInstalledUpiApps()).apps
+}
+
+export async function openUpiApp(packageName: string): Promise<void> {
+  if (!isAndroid()) throw new Error('Opening an installed UPI app is available only in the Android app.')
+  await UpiIntent.openUpiApp({ packageName })
+}
+
+export async function copyText(value: string): Promise<void> {
+  await Clipboard.write({ string: value })
+}
+
+export async function openCameraSettings(): Promise<void> {
+  await BarcodeScanner.openSettings()
+}
+
 export async function scanPayeeVpa(): Promise<string> {
   if (!Capacitor.isNativePlatform()) throw new Error('QR scanning is available in the Android app.')
-  const permissions = await BarcodeScanner.requestPermissions()
+  let permissions = await BarcodeScanner.checkPermissions()
   if (permissions.camera !== 'granted' && permissions.camera !== 'limited') {
-    throw new Error('Camera permission is needed to scan a payment QR. You can enter the VPA manually instead.')
+    permissions = await BarcodeScanner.requestPermissions()
   }
-  const result = await BarcodeScanner.scan({ formats: [BarcodeFormat.QrCode] })
-  for (const barcode of result.barcodes) {
-    const vpa = extractVpaFromUpiUri(barcode.rawValue || barcode.displayValue)
-    if (vpa) return vpa
+  if (permissions.camera !== 'granted' && permissions.camera !== 'limited') {
+    throw new CameraPermissionDeniedError()
   }
-  throw new Error('No valid UPI payee VPA was found in the scanned QR.')
+  let scanned: Promise<string>
+  let resolveScan!: (upiId: string) => void
+  let rejectScan!: (error: Error) => void
+  scanned = new Promise<string>((resolve, reject) => {
+    resolveScan = resolve
+    rejectScan = reject
+  })
+  const barcodeListener = await BarcodeScanner.addListener('barcodesScanned', ({ barcodes }) => {
+    for (const barcode of barcodes) {
+      const upiId = extractVpaFromUpiUri(barcode.rawValue || barcode.displayValue)
+      if (upiId) {
+        resolveScan(upiId)
+        return
+      }
+    }
+    rejectScan(new Error('No valid UPI ID was found in the scanned QR.'))
+  })
+  const errorListener = await BarcodeScanner.addListener('scanError', ({ message }) => rejectScan(new Error(message || 'QR scanning failed.')))
+  document.body.classList.add('barcode-scanner-active')
+  try {
+    await BarcodeScanner.startScan({ formats: [BarcodeFormat.QrCode] })
+    return await scanned
+  } finally {
+    document.body.classList.remove('barcode-scanner-active')
+    await BarcodeScanner.stopScan().catch(() => undefined)
+    await barcodeListener.remove()
+    await errorListener.remove()
+  }
 }
 
 /** Register a hardware back-button handler (Android). No-op on web. Returns cleanup. */

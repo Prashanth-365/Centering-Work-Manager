@@ -104,6 +104,10 @@
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior-y: none;
   }
+  body.barcode-scanner-active {
+    visibility: hidden;
+    background: transparent;
+  }
   /* Numbers align in tables / money */
   .tabular {
     font-variant-numeric: tabular-nums;

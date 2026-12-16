@@ -38,6 +38,28 @@ else
   echo "patch-android: WARNING AndroidManifest.xml not found, skipping permission patch." >&2
 fi
 
+# 2a. Declare camera access for ML Kit QR scanning (idempotent).
+if [ -f "$MANIFEST" ]; then
+  if ! grep -q 'android.permission.CAMERA' "$MANIFEST"; then
+    sed -i 's#<application#<uses-permission android:name="android.permission.CAMERA" />\n\n    <application#' "$MANIFEST"
+    echo "patch-android: added CAMERA permission."
+  else
+    echo "patch-android: CAMERA permission already present."
+  fi
+  if ! grep -q 'android.hardware.camera' "$MANIFEST"; then
+    sed -i 's#<application#<uses-feature android:name="android.hardware.camera" android:required="false" />\n\n    <application#' "$MANIFEST"
+    echo "patch-android: added optional camera feature."
+  else
+    echo "patch-android: camera feature declaration already present."
+  fi
+  if ! grep -q 'android:scheme="upi"' "$MANIFEST"; then
+    sed -i 's#<application#<queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="upi" />\n        </intent>\n    </queries>\n\n    <application#' "$MANIFEST"
+    echo "patch-android: added UPI scheme package visibility query."
+  else
+    echo "patch-android: UPI scheme package visibility query already present."
+  fi
+fi
+
 # 3. Register the OAuth deep-link intent-filter on MainActivity so the Chrome
 #    Custom-Tab sign-in can hand the token back via
 #    `app.centering.manager://oauth-success` (see src/lib/drive.ts). The app
@@ -127,12 +149,12 @@ fi
 PLUGIN_DIR="$ANDROID_DIR/app/src/main/java/app/centering/manager/plugins"
 mkdir -p "$PLUGIN_DIR"
 cp "$UPI_PLUGIN_SOURCE" "$PLUGIN_DIR/UpiIntentPlugin.java"
-python3 - "$MAIN_ACTIVITY" "$MANIFEST" <<'PY'
+python3 - "$MAIN_ACTIVITY" <<'PY'
 from pathlib import Path
 import re
 import sys
 
-activity_path, manifest_path = map(Path, sys.argv[1:])
+activity_path = Path(sys.argv[1])
 activity = activity_path.read_text()
 plugin_import = "import app.centering.manager.plugins.UpiIntentPlugin;"
 if plugin_import not in activity:
@@ -153,13 +175,7 @@ if "registerPlugin(UpiIntentPlugin.class)" not in activity:
         method = "\n    @Override\n    public void onCreate(android.os.Bundle savedInstanceState) {\n        registerPlugin(UpiIntentPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n"
         activity = activity[:class_decl.end()] + method + activity[class_decl.end():]
 activity_path.write_text(activity)
-
-manifest = manifest_path.read_text()
-if 'android:scheme="upi"' not in manifest:
-    queries = "    <queries>\n        <intent>\n            <action android:name=\"android.intent.action.VIEW\" />\n            <data android:scheme=\"upi\" />\n        </intent>\n    </queries>\n"
-    manifest = manifest.replace("<application", queries + "    <application", 1)
-manifest_path.write_text(manifest)
 PY
-echo "patch-android: copied and registered UpiIntentPlugin; added UPI intent visibility."
+echo "patch-android: copied and registered UpiIntentPlugin."
 
 echo "patch-android: done."
