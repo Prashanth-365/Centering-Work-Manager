@@ -14,6 +14,7 @@ VARS="$ANDROID_DIR/variables.gradle"
 MANIFEST="$ANDROID_DIR/app/src/main/AndroidManifest.xml"
 APP_GRADLE="$ANDROID_DIR/app/build.gradle"
 ROOT_GRADLE="$ANDROID_DIR/build.gradle"
+UPI_PLUGIN_SOURCE="android-plugins/upi-intent/UpiIntentPlugin.java"
 
 # 1. SDK versions compatible with JDK 17 / AGP 8 (idempotent: rewrites the numbers).
 if [ -f "$VARS" ]; then
@@ -115,5 +116,50 @@ if [ -f "$APP_GRADLE" ] && ! grep -q "apply plugin: 'com.google.gms.google-servi
   printf "\napply plugin: 'com.google.gms.google-services'\n" >> "$APP_GRADLE"
   echo "patch-android: enabled Google Services resources in app module."
 fi
+
+# 7. Copy and register the custom Capacitor 6 UPI intent plugin. The Android
+#    project is generated each build, so both operations are safe to repeat.
+MAIN_ACTIVITY=$(find "$ANDROID_DIR/app/src/main/java" -name MainActivity.java -print -quit)
+if [ ! -f "$UPI_PLUGIN_SOURCE" ] || [ -z "$MAIN_ACTIVITY" ]; then
+  echo "patch-android: ERROR UPI plugin source or generated MainActivity.java not found." >&2
+  exit 1
+fi
+PLUGIN_DIR="$ANDROID_DIR/app/src/main/java/app/centering/manager/plugins"
+mkdir -p "$PLUGIN_DIR"
+cp "$UPI_PLUGIN_SOURCE" "$PLUGIN_DIR/UpiIntentPlugin.java"
+python3 - "$MAIN_ACTIVITY" "$MANIFEST" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+activity_path, manifest_path = map(Path, sys.argv[1:])
+activity = activity_path.read_text()
+plugin_import = "import app.centering.manager.plugins.UpiIntentPlugin;"
+if plugin_import not in activity:
+    activity = re.sub(r"(package [^;]+;\s*)", r"\1\n" + plugin_import + "\n", activity, count=1)
+
+if "registerPlugin(UpiIntentPlugin.class)" not in activity:
+    on_create = re.search(r"(public\s+void\s+onCreate\s*\(\s*Bundle\s+\w+\s*\)\s*\{)", activity)
+    if on_create:
+        super_call = re.search(r"super\.onCreate\s*\(\s*\w+\s*\)\s*;", activity[on_create.end():])
+        if not super_call:
+            raise SystemExit("MainActivity onCreate does not call super.onCreate")
+        insert_at = on_create.end() + super_call.start()
+        activity = activity[:insert_at] + "registerPlugin(UpiIntentPlugin.class);\n        " + activity[insert_at:]
+    else:
+        class_decl = re.search(r"(public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{)", activity)
+        if not class_decl:
+            raise SystemExit("Could not locate the generated BridgeActivity class")
+        method = "\n    @Override\n    public void onCreate(android.os.Bundle savedInstanceState) {\n        registerPlugin(UpiIntentPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n"
+        activity = activity[:class_decl.end()] + method + activity[class_decl.end():]
+activity_path.write_text(activity)
+
+manifest = manifest_path.read_text()
+if 'android:scheme="upi"' not in manifest:
+    queries = "    <queries>\n        <intent>\n            <action android:name=\"android.intent.action.VIEW\" />\n            <data android:scheme=\"upi\" />\n        </intent>\n    </queries>\n"
+    manifest = manifest.replace("<application", queries + "    <application", 1)
+manifest_path.write_text(manifest)
+PY
+echo "patch-android: copied and registered UpiIntentPlugin; added UPI intent visibility."
 
 echo "patch-android: done."

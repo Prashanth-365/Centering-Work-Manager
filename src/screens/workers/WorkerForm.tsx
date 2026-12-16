@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Check, Pencil, Trash2, X } from 'lucide-react'
+import { Check, Pencil, QrCode, Trash2, X } from 'lucide-react'
 import { FormScaffold } from '@/components/FormScaffold'
 import { PhotoPicker } from '@/components/PhotoPicker'
 import { Field } from '@/components/Field'
@@ -33,6 +33,7 @@ import { FOOD_MODES, WORKER_TYPES } from '@/lib/constants'
 import { formatDate, todayISO } from '@/lib/dates'
 import { money } from '@/lib/format'
 import { toast } from '@/lib/toast'
+import { scanPayeeVpa } from '@/lib/native'
 import type { FoodMode, WorkerType } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -48,6 +49,9 @@ export function WorkerForm() {
   const [wage, setWage] = React.useState('')
   const [wageEffective, setWageEffective] = React.useState(todayISO())
   const [phone, setPhone] = React.useState('')
+  const [vpa, setVpa] = React.useState('')
+  const [payeeName, setPayeeName] = React.useState('')
+  const [bankLabel, setBankLabel] = React.useState('')
   const [active, setActive] = React.useState(true)
   const [photo, setPhoto] = React.useState<Blob>()
   const [notes, setNotes] = React.useState('')
@@ -107,6 +111,9 @@ export function WorkerForm() {
       // A new edit defaults to taking effect today (past work keeps its old rate).
       setWageEffective(todayISO())
       setPhone(existing.phone ?? '')
+      setVpa(existing.vpa ?? '')
+      setPayeeName(existing.payeeName ?? '')
+      setBankLabel(existing.bankLabel ?? '')
       setActive(existing.active)
       setPhoto(existing.photoThumb)
       setNotes(existing.notes ?? '')
@@ -132,6 +139,9 @@ export function WorkerForm() {
         name: name.trim(),
         type,
         phone: phone.trim() || undefined,
+        vpa: vpa.trim() || undefined,
+        payeeName: payeeName.trim() || undefined,
+        bankLabel: bankLabel.trim() || undefined,
         active,
         photoThumb: photo,
         notes: notes.trim() || undefined,
@@ -238,6 +248,23 @@ export function WorkerForm() {
             <Input id={fid} type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Mobile" />
           )}
         </Field>
+      </div>
+
+      <div className="space-y-2 rounded-xl border border-border bg-card p-3.5">
+        <p className="text-sm font-semibold">UPI payee details</p>
+        <Field label="VPA / UPI ID">
+          {(fid) => <Input id={fid} value={vpa} onChange={(e) => setVpa(e.target.value)} placeholder="name@bank" autoCapitalize="none" />}
+        </Field>
+        <Field label="Payee name">
+          {(fid) => <Input id={fid} value={payeeName} onChange={(e) => setPayeeName(e.target.value)} placeholder={name || 'Worker name'} />}
+        </Field>
+        <Field label="Bank label (optional)">
+          {(fid) => <Input id={fid} value={bankLabel} onChange={(e) => setBankLabel(e.target.value)} placeholder="Bank or app name" />}
+        </Field>
+        <Button type="button" variant="outline" className="w-full" onClick={async () => {
+          try { setVpa(await scanPayeeVpa()); toast.success('VPA read from QR. Verify before saving.') }
+          catch (e) { toast.error(e instanceof Error ? e.message : 'Could not scan payment QR.') }
+        }}><QrCode className="size-4" />Scan UPI QR</Button>
       </div>
 
       {/* Daily wage — effective-dated history (§7). */}

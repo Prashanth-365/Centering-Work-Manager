@@ -1,0 +1,120 @@
+import type { SyncedTransaction } from './types'
+
+export function countsAsSettled(txn: SyncedTransaction): boolean {
+  return txn.status == null || txn.status === 'confirmed'
+}
+
+export interface ReconciliationBankTxn extends SyncedTransaction {
+  source: 'financeImport'
+  category: string
+  entityId?: string
+}
+
+export function confirmedTransactions<T extends SyncedTransaction>(transactions: T[]): T[] {
+  return transactions.filter(countsAsSettled)
+}
+
+export function pendingOnlineTransactions(transactions: SyncedTransaction[]): SyncedTransaction[] {
+  return transactions.filter((txn) => (txn.source === 'manualOnline' || txn.source === 'upiInApp') && txn.status === 'provisional')
+}
+
+export function isOnlineReconciliationCandidate(txn: SyncedTransaction): boolean {
+  return (txn.source === 'manualOnline' || txn.source === 'upiInApp') &&
+    txn.settlementMode === 'online' &&
+    (txn.status === 'provisional' || txn.status === 'confirmed') &&
+    !txn.mergedBankTxnId
+}
+
+export interface ReconciliationCandidate {
+  id: string
+  amount: number
+  date: string
+  category: string
+  entityId?: string
+  source: SyncedTransaction['source']
+  settlementMode?: SyncedTransaction['settlementMode']
+  status?: SyncedTransaction['status']
+  mergedBankTxnId?: string
+}
+
+export interface ReconciliationResult {
+  outcome: 'none' | 'ambiguous' | 'merge' | 'duplicate'
+  candidate?: ReconciliationCandidate
+  candidates: ReconciliationCandidate[]
+}
+
+export function matchImportedPayment(bank: ReconciliationCandidate, payments: ReconciliationCandidate[]): ReconciliationResult {
+  if (!bank.entityId || (bank.source && bank.source !== 'financeImport')) return { outcome: 'none', candidates: [] }
+  const matches = payments.filter((payment) =>
+    (payment.source === 'manualOnline' || payment.source === 'upiInApp') &&
+    payment.settlementMode === 'online' &&
+    (payment.status === 'provisional' || payment.status === 'confirmed') &&
+    !payment.mergedBankTxnId &&
+    payment.amount === bank.amount &&
+    payment.category === bank.category &&
+    !!payment.entityId && payment.entityId === bank.entityId &&
+    payment.date === bank.date,
+  )
+  if (matches.length === 0) return { outcome: 'none', candidates: [] }
+  if (matches.length > 1) return { outcome: 'ambiguous', candidates: matches }
+  const candidate = matches[0]
+  return { outcome: candidate.status === 'provisional' ? 'merge' : 'duplicate', candidate, candidates: matches }
+}
+
+export function reconcileImportedTransaction(bank: ReconciliationBankTxn, payments: SyncedTransaction[]): { bank: SyncedTransaction; matchedPaymentId?: string; retirePaymentId?: string } {
+  const resolvedPayments = payments.map((payment) => ({
+    id: payment.id,
+    amount: payment.amount,
+    date: payment.date,
+    category: payment.settlementEntityId ? String(payment.subCategory) : '',
+    entityId: payment.settlementEntityId,
+    source: payment.source,
+    settlementMode: payment.settlementMode,
+    status: payment.status,
+    mergedBankTxnId: payment.mergedBankTxnId,
+  }))
+  const result = matchImportedPayment(bank, resolvedPayments)
+  if (result.outcome === 'none') return { bank }
+  if (result.outcome === 'ambiguous') return { bank: { ...bank, settlementEntityId: bank.entityId, status: 'duplicate', assignmentStatus: 'needsReview', reconciliationCandidateIds: result.candidates.map((candidate) => candidate.id) } }
+  const payment = payments.find((item) => item.id === result.candidate?.id)
+  if (!payment) return { bank }
+  if (result.outcome === 'duplicate') return { bank: { ...bank, settlementEntityId: bank.entityId, status: 'duplicate', originatedInApp: payment.id, assignmentStatus: 'needsReview' }, matchedPaymentId: payment.id }
+  return {
+    bank: {
+      ...bank,
+      settlementEntityId: bank.entityId,
+      status: 'confirmed',
+      assignmentStatus: 'assigned',
+      buildingId: payment.buildingId,
+      moldId: payment.moldId,
+      workerId: payment.workerId,
+      materialDescription: payment.materialDescription,
+      otherExpenseType: payment.otherExpenseType,
+      payeeVpa: payment.payeeVpa,
+      payeeName: payment.payeeName,
+      originatedInApp: payment.id,
+      reconciliationCandidateIds: undefined,
+    },
+    matchedPaymentId: payment.id,
+    retirePaymentId: payment.id,
+  }
+}
+
+export function extractVpaFromUpiUri(value: string): string | undefined {
+  try {
+    const uri = new URL(value.trim())
+    if (uri.protocol.toLowerCase() !== 'upi:' || uri.hostname.toLowerCase() !== 'pay') return undefined
+    const vpa = uri.searchParams.get('pa')?.trim()
+    return vpa && /^[^\s@]+@[^\s@]+$/.test(vpa) ? vpa : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function buildUpiPayUrl(input: { vpa: string; name: string; amount: number; note: string }): string {
+  const vpa = input.vpa.trim()
+  if (!/^[^\s@]+@[^\s@]+$/.test(vpa)) throw new Error('Enter a valid VPA.')
+  if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error('Enter an amount greater than zero.')
+  const query = new URLSearchParams({ pa: vpa, pn: input.name.trim(), am: input.amount.toFixed(2), cu: 'INR', tn: input.note.trim() })
+  return `upi://pay?${query.toString()}`
+}

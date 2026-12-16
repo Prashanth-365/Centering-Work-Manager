@@ -19,6 +19,9 @@ export type FoodMode = 'meal' | 'fixedPerDay' | 'fixedPerWeek'
 
 export type TxnDirection = 'credit' | 'debit'
 export type AssignmentStatus = 'unassigned' | 'assigned' | 'needsReview'
+export type SettlementSource = 'financeImport' | 'manualCash' | 'manualOnline' | 'upiInApp' | 'inApp'
+export type SettlementMode = 'cash' | 'online'
+export type SettlementStatus = 'confirmed' | 'provisional' | 'failed' | 'duplicate'
 export type AccountRole = 'admin' | 'owner' | 'worker' | 'staff'
 export type PermissionLevel = 'none' | 'view' | 'edit'
 export type PermissionSection =
@@ -199,6 +202,9 @@ export interface Worker extends Partial<AuditFields> {
    * `currentWage()` (compute/wage.ts) to read — never index [0] blindly. */
   wageHistory: WageEntry[]
   phone?: string
+  vpa?: string
+  payeeName?: string
+  bankLabel?: string
   active: boolean
   photoThumb?: Blob
   notes?: string
@@ -250,7 +256,17 @@ export interface Attendance extends Partial<AuditFields> {
 export interface SyncedTransaction extends Partial<AuditFields> {
   id: string // the txn's UUID — primary key here too. NEVER slNo.
   accountId?: string
-  source?: 'financeImport' | 'inApp' // optional only for legacy snapshots; absent means finance import
+  source?: SettlementSource // optional only for legacy snapshots; absent means finance import
+  settlementMode?: SettlementMode
+  status?: SettlementStatus // absent legacy/imported rows are treated as confirmed
+  payeeVpa?: string
+  payeeName?: string
+  /** Stable resolved owner/worker/type ID used for exact payment reconciliation. */
+  settlementEntityId?: string
+  mergedBankTxnId?: string
+  originatedInApp?: string
+  reconciliationCandidateIds?: string[]
+  reconciliationReviewedSeparate?: boolean
   financeCategoryId?: string
   financeCategory?: string
   financeSubcategoryId?: string

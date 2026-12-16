@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ClipboardList, Pencil, Phone, UtensilsCrossed, Wallet } from 'lucide-react'
+import { ClipboardList, Pencil, Phone, Send, UtensilsCrossed, Wallet } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { Thumb } from '@/components/Thumb'
 import { Stat } from '@/components/Stat'
@@ -18,6 +18,7 @@ import {
   useOwners,
   useSettings,
   useTransactionsForWorker,
+  usePendingPayments,
   useWorker,
 } from '@/lib/hooks'
 import { workerBalance } from '@/lib/compute/balance'
@@ -40,6 +41,7 @@ export function WorkerDetail() {
   const worker = useWorker(id)
   const attendance = useAttendanceForWorker(id)
   const txns = useTransactionsForWorker(id)
+  const pendingPayments = usePendingPayments(id).filter((txn) => ['Wage', 'Advance', 'Food'].includes(txn.subCategory))
   const buildings = useBuildings()
   const owners = useOwners()
   const molds = useAllMolds()
@@ -71,6 +73,7 @@ export function WorkerDetail() {
         back
         actions={
           <>
+            <Button asChild size="sm"><Link to={`/payments/new?${new URLSearchParams({ upi: worker.vpa ? '1' : '0', category: 'Wage', workerId: worker.id, vpa: worker.vpa ?? '', payeeName: worker.payeeName || worker.name, amount: String(Math.max(0, bal.balance)) }).toString()}`}><Send className="size-4"/>Pay</Link></Button>
             <Button asChild variant="ghost" size="icon">
               <Link to={`/workers/${worker.id}/edit`} aria-label="Edit">
                 <Pencil className="size-5" />
@@ -91,6 +94,7 @@ export function WorkerDetail() {
               <Badge variant="muted">{worker.type}</Badge>
               {!worker.active && <Badge variant="outline">Inactive</Badge>}
             </div>
+        {pendingPayments.length > 0 && <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3"><p className="text-sm font-semibold">Awaiting confirmation ({money(pendingPayments.reduce((sum, txn) => sum + txn.amount, 0))})</p><p className="text-xs text-muted-foreground">These payments are not yet deducted from the confirmed balance. Check before making another payment.</p>{pendingPayments.map((txn) => <p key={txn.id} className="mt-1 text-xs">{money(txn.amount)} paid · {formatDate(txn.date)} · awaiting confirmation</p>)}</div>}
             <p className="mt-1 text-sm text-muted-foreground">
               {money(currentWage(worker))}/day · Food: {FOOD_LABEL[worker.foodMode]}
             </p>
@@ -183,11 +187,8 @@ export function WorkerDetail() {
                   return (
                     <div key={t.id} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">{t.subCategory}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {formatDate(t.date)}
-                          {!affectsBalance && ' · provision'}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5"><p className="truncate text-sm font-medium">{t.subCategory}</p>{t.settlementMode && <Badge variant="outline">{t.settlementMode}</Badge>}{t.status === 'provisional' && <Badge variant="warning">pending</Badge>}</div>
+                        <p className="text-xs text-muted-foreground">{formatDate(t.date)}{!affectsBalance && ' · provision'}{t.payeeName ? ` · ${t.payeeName}` : ''}</p>
                       </div>
                       <span className="tabular text-sm font-semibold">{money(t.amount)}</span>
                     </div>

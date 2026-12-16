@@ -18,8 +18,9 @@ import {
   normalizeCategoryName,
 } from './constants'
 import { now } from './ids'
-import { getCategoryMap, getFinanceCategoryMap, getFinanceImportTag, setCategoryMap, setFinanceCategoryMap, getFinanceTransactions, upsertFinanceTransactions } from './repo'
+import { getCategoryMap, getFinanceCategoryMap, getFinanceImportTag, setCategoryMap, setFinanceCategoryMap, getFinanceTransactions, upsertFinanceTransactions, getFinanceReconciliationData, reconcileFinanceTransactions } from './repo'
 import type { SubCategory, SyncedTransaction, TxnDirection } from './types'
+import { reconcileImportedRows } from './financeReconciliation'
 
 const ID_KEYS = ['id', 'uuid', 'uid', 'txnId', 'transactionId']
 const DATE_KEYS = ['dateTime', 'date', 'txnDate', 'transactionDate', 'createdAt', 'time', 'timestamp']
@@ -324,12 +325,12 @@ export async function syncConstruction(raw: RawTxn[]): Promise<Omit<SyncResult, 
   const incomingIds = new Set(raw.map((r) => r.id))
   const existingById = new Map(existingRows.map((row) => [row.id, row]))
   const writes: SyncedTransaction[] = []
-  const retire: string[] = []
+  const retireFingerprints: string[] = []
   for (const r of raw) {
     const ts = now()
     const existing = existingById.get(r.id)
     if (!existing) {
-      const row: SyncedTransaction = { ...r, source: 'financeImport', txnType: r.direction, lastSeenAmount: r.amount, assignmentStatus: 'unassigned', firstSeenAt: ts, updatedAt: ts }
+      const row: SyncedTransaction = { ...r, source: 'financeImport', status: 'confirmed', txnType: r.direction, lastSeenAmount: r.amount, assignmentStatus: 'unassigned', firstSeenAt: ts, updatedAt: ts }
       if (row.subCategory === 'OtherExpense' && r.typeName) {
         const hint = OTHER_EXPENSE_NAME_HINTS[normalizeCategoryName(r.typeName)]
         if (hint) row.otherExpenseType = hint
@@ -337,7 +338,7 @@ export async function syncConstruction(raw: RawTxn[]): Promise<Omit<SyncResult, 
       const carry = r.importFingerprint && existingRows.find((candidate) => candidate.importFingerprint === r.importFingerprint && candidate.assignmentStatus === 'assigned' && !incomingIds.has(candidate.id))
       if (carry) {
         Object.assign(row, { assignmentStatus: 'assigned', buildingId: carry.buildingId, moldId: carry.moldId, workerId: carry.workerId, materialDescription: carry.materialDescription, otherExpenseType: carry.otherExpenseType ?? row.otherExpenseType })
-        retire.push(carry.id)
+        retireFingerprints.push(carry.id)
         carried += 1
       }
       writes.push(row)
@@ -345,13 +346,27 @@ export async function syncConstruction(raw: RawTxn[]): Promise<Omit<SyncResult, 
       continue
     }
     const amountChanged = existing.lastSeenAmount !== r.amount
-    const row: SyncedTransaction = { ...existing, ...r, source: 'financeImport', txnType: r.direction, lastSeenAmount: r.amount, updatedAt: ts }
+    const row: SyncedTransaction = { ...existing, ...r, source: 'financeImport', status: existing.status ?? 'confirmed', txnType: r.direction, lastSeenAmount: r.amount, updatedAt: ts }
     if (amountChanged && existing.assignmentStatus === 'assigned') { row.assignmentStatus = 'needsReview'; flagged += 1 }
     writes.push(row)
     updated += 1
   }
-  await upsertFinanceTransactions(writes, retire)
+  const context = await getFinanceReconciliationData()
+  const reconciled = reconcileImportedRows(writes, context.transactions, context)
+  await upsertFinanceTransactions(reconciled.rows, retireFingerprints, reconciled.retiredIds)
   return { totalTagged: raw.length, added, flagged, updated, carried }
+}
+
+export async function reconcilePendingFinanceTransactions(): Promise<{ merged: number; duplicates: number; ambiguous: number }> {
+  const context = await getFinanceReconciliationData()
+  const imported = context.transactions.filter((txn) => txn.source === 'financeImport' && txn.direction === 'debit')
+  const result = reconcileImportedRows(imported, context.transactions.filter((txn) => txn.source !== 'financeImport'), context)
+  await reconcileFinanceTransactions(result.updates, result.retiredIds)
+  return {
+    merged: result.updates.filter((txn) => txn.originatedInApp && txn.status === 'confirmed').length,
+    duplicates: result.updates.filter((txn) => txn.status === 'duplicate').length,
+    ambiguous: result.updates.filter((txn) => txn.status === 'duplicate' && !txn.originatedInApp).length,
+  }
 }
 
 /** Resolve each raw txn's type against the persisted categoryMap, seeding new

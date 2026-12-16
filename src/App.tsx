@@ -21,6 +21,8 @@ import { AttendanceList } from '@/screens/attendance/AttendanceList'
 import { AttendanceForm } from '@/screens/attendance/AttendanceForm'
 import { Payments } from '@/screens/payments/Payments'
 import { SyncScreen } from '@/screens/payments/SyncScreen'
+import { PaymentEntry } from '@/screens/payments/PaymentEntry'
+import { PaymentConfirm } from '@/screens/payments/PaymentConfirm'
 import { Weekly } from '@/screens/Weekly'
 import { ProfitBreakdown } from '@/screens/ProfitBreakdown'
 import { More } from '@/screens/More'
@@ -68,6 +70,8 @@ function AuthenticatedApp() {
         <Route path="/attendance/new" element={<AttendanceForm />} />
         <Route path="/attendance/:id/edit" element={<AttendanceForm />} />
         <Route path="/payments/sync" element={<SyncScreen />} />
+        <Route path="/payments/new" element={<PaymentEntry />} />
+        <Route path="/payments/confirm" element={<PaymentConfirm />} />
         <Route path="/profit" element={<ProfitBreakdown />} />
 
         <Route path="*" element={<Navigate to="/" replace />} />

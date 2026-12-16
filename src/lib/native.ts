@@ -1,10 +1,41 @@
 // Thin Capacitor wrappers. All are safe to call on the web (they no-op or use a
 // web fallback), so screens can call them unconditionally.
 import { App } from '@capacitor/app'
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
+import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning'
+import { extractVpaFromUpiUri } from './settlement'
+
+interface UpiIntentPlugin {
+  launch(options: { url: string }): Promise<{ response?: string; status?: string; txnId?: string; approvalRefNo?: string; txnRef?: string; activityResultCode?: number }>
+}
+
+const UpiIntent = registerPlugin<UpiIntentPlugin>('UpiIntent')
 
 export function isNative(): boolean {
   return Capacitor.isNativePlatform()
+}
+
+export function isAndroid(): boolean {
+  return Capacitor.getPlatform() === 'android'
+}
+
+export async function launchUpiPayment(url: string) {
+  if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') throw new Error('UPI app launch is available only in the Android app.')
+  return UpiIntent.launch({ url })
+}
+
+export async function scanPayeeVpa(): Promise<string> {
+  if (!Capacitor.isNativePlatform()) throw new Error('QR scanning is available in the Android app.')
+  const permissions = await BarcodeScanner.requestPermissions()
+  if (permissions.camera !== 'granted' && permissions.camera !== 'limited') {
+    throw new Error('Camera permission is needed to scan a payment QR. You can enter the VPA manually instead.')
+  }
+  const result = await BarcodeScanner.scan({ formats: [BarcodeFormat.QrCode] })
+  for (const barcode of result.barcodes) {
+    const vpa = extractVpaFromUpiUri(barcode.rawValue || barcode.displayValue)
+    if (vpa) return vpa
+  }
+  throw new Error('No valid UPI payee VPA was found in the scanned QR.')
 }
 
 /** Register a hardware back-button handler (Android). No-op on web. Returns cleanup. */

@@ -44,7 +44,7 @@ Routes are defined in `src/App.tsx`. Most browsing pages render inside `AppShell
 | Owners | `/owners`, `/owners/:id` | Maintain owner contact/details and inspect related work/receipts. |
 | Workers | `/workers`, `/workers/:id` | Maintain worker details, activity, wage/food histories, attendance, and assigned transactions. |
 | Attendance | `/attendance` | Record and filter worker work by date, site, floor, and shift blocks. Attendance is the source for labor cost and calculated food. |
-| Payments | `/payments`, `/payments/sync` | Review and assign imported finance transactions; inspect assigned transactions and their categories. |
+| Payments | `/payments`, `/payments/sync`, `/payments/new`, `/payments/confirm` | Review and assign imported transactions; record cash or online payments; confirm pending outcomes and resolve possible matches. |
 | Weekly payroll | `/weekly` | Select a week and review per-worker days, wages, food, payments, and cumulative balances; print/share the register. |
 | Profit | `/profit` | Inspect period-filtered profit and its building/overhead breakdown. |
 | Measurement bills | `/molds/:id/bill`, `/molds/:id/bill/view`, `/buildings/:id/bill` | Create/edit a floor measurement bill, view/print a floor bill, or view/print a consolidated building bill. |
@@ -69,6 +69,7 @@ Core relationships:
 - A mold belongs to a building and can contain its measurement bill inline.
 - Attendance references a worker and building, and optionally a mold.
 - Imported transactions are stored as snapshots with a mapped category and optional assignment to a building/mold, worker, material description, or other-expense type.
+- In-app settlements are stored in the same account-scoped `syncedTransactions` collection through `repo.ts`. They carry a source, cash/online mode, and confirmed/provisional/failed/duplicate status. Missing status on legacy imports means confirmed.
 - Settings are stored as the single `id: 'app'` document; category mappings and custom other-expense types are subcollections.
 
 ## Core workflows
@@ -102,6 +103,14 @@ Core relationships:
 - Category mapping is configurable. Owner receipts are assigned to a building and optionally a mold; wage/advance/food/transport/rent to a worker; material to a description; other expenses to a custom type. Exact source-name/alias matches may be safely auto-assigned; ambiguous matches remain in review. Assigned history is fetched with account-scoped cursor pagination.
 - Imported finance transactions are not writable back to the finance app. The Google Drive backup feature is for Centering Manager's own backup; it does not provide access to another app's private Drive backup.
 
+### Manual payments and settlement reconciliation
+
+- Admins can record manual cash or online payments from `/payments/new`. Owner receipts are cash-only. Online outcomes are chosen explicitly on `/payments/confirm`; a native UPI return is only a suggestion and is never payment proof.
+- Provisional, failed, and duplicate rows are excluded from calculation inputs; confirmed rows and legacy status-less imports continue to count. Worker screens show provisional totals separately from confirmed balance.
+- Reconciliation is read-only against imported finance rows and account-scoped. It requires exact amount, category, ISO date, and equal resolved entity IDs. Worker entity resolution uses exact normalized worker names or explicit matching aliases with a valid worker ID; unresolved/ambiguous names are not fuzzy-matched.
+- A unique provisional in-app payment is linked to the imported finance UUID, which remains canonical. A confirmed candidate is presented for duplicate review; multiple candidates remain ambiguous until admin resolution. Fingerprint-based assignment carry-over retires the replaced import row separately from payment merge links.
+- Android UPI launch is provided by the small custom Capacitor plugin under `android-plugins/upi-intent/`; `scripts/patch-android.sh` copies and registers it into the generated Android project and adds UPI scheme visibility. QR scanning uses `@capacitor-mlkit/barcode-scanning` and only extracts a VPA from scanned UPI payment QR text. Camera permission denial falls back to manual entry.
+
 ## Money rules that must remain separate
 
 The app intentionally calculates two different things:
@@ -121,7 +130,7 @@ Do not use wage-payment transactions as labor cost, do not treat food-payment tr
 - Web production App Check uses reCAPTCHA v3. Android uses the Capacitor Firebase Authentication plugin for Google admin and phone team sign-in, bridges verified native ID tokens into the JS Firebase session through an App Check-protected callable, and uses Play Integrity App Check in production. Android requires Firebase Console provider/SHA/Play Integrity setup and `google-services.json` (GitHub Actions secret `GOOGLE_SERVICES_JSON` for generated CI builds); runtime/device validation is still required. iOS native sign-in remains unsupported.
 - The app lock supports a PIN hash and optional biometric unlock (WebAuthn on web, Capacitor plugin on Android), with a configurable re-lock interval. It is an app-access gate; Firestore data is protected separately by security rules.
 - Theme selection supports light and dark modes. The setting is persisted and mirrored for early theme application.
-- Capacitor behavior includes Android back-button handling, app-state integration, native file handling/sharing, and platform-specific weekly PDF printing. Web print and native PDF print use different paths.
+- Capacitor behavior includes Android back-button handling, app-state integration, native file handling/sharing, platform-specific weekly PDF printing, a UPI intent chooser, and QR scanning. Web print and native PDF print use different paths. UPI apps may omit or vary their returned status fields; real Android device/app testing is required, and the admin must confirm the outcome.
 
 Do not copy secret values into this document or source-control documentation. `VITE_*` variables are client-side configuration, not secret credentials. Android signing material and passwords belong in secure CI secrets, never in the app context.
 

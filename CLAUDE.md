@@ -86,7 +86,9 @@ print stylesheet (which hides `nav`) drops it on paper. Focused **forms** use `F
 - **syncedTransactions** — `id (the txn UUID), date, dateTime?, amount, direction, txnType?,
   subCategory (our mapped type), typeName? (raw source name), importFingerprint?, description?, tags?,
   lastSeenAmount, assignmentStatus(unassigned|assigned|needsReview), buildingId?, moldId?, workerId?,
-  materialDescription?, otherExpenseType?`
+  materialDescription?, otherExpenseType?, source?, settlementMode?, status?, payeeVpa?, payeeName?,
+  settlementEntityId?, mergedBankTxnId?, originatedInApp?, reconciliationCandidateIds?`. Imported legacy
+  rows without status count as confirmed. Provisional, failed, and duplicate rows do not enter calculations.
 - **categoryMap** — `id, sourceName, type` (txn sub-category NAME → our `SubCategory`)
 - **otherExpenseTypes** — `id, name` (seeded `FinanceCost`, `Theft`)
 - **settings** (single row `id:'app'`) — shift blocks, default food, `collectAlertDays`, `weekStartsOn`,

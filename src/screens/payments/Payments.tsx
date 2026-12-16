@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { where } from 'firebase/firestore'
-import { CheckCircle2, Inbox, RefreshCw, Undo2, WandSparkles } from 'lucide-react'
+import { CheckCircle2, Inbox, Plus, RefreshCw, Undo2, WandSparkles } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
 import { Badge } from '@/components/ui/badge'
@@ -15,16 +15,21 @@ import {
   useOtherExpenseTypes,
   useOwners,
   useReviewQueue,
+  useAllTransactions,
+  usePendingPayments,
+  useDuplicatePayments,
   useAssignedTransactionsPage,
   useTransactionAliases,
   useWorkers,
 } from '@/lib/hooks'
-import { autoAssignFinanceTransactions, unassignTransaction } from '@/lib/repo'
+import { autoAssignFinanceTransactions, unassignTransaction, updateSettlementStatus, markFinanceDuplicateResolved, resolveAmbiguousFinanceDuplicate } from '@/lib/repo'
+import { reconcilePendingFinanceTransactions } from '@/lib/sync'
 import { canAutoAssign, suggestFinanceAssignment } from '@/lib/financeMatching'
 import { toast } from '@/lib/toast'
 import { byId, buildingName } from '@/lib/select'
 import { formatDate } from '@/lib/dates'
 import { money } from '@/lib/format'
+import { confirmedTransactions } from '@/lib/settlement'
 import type { OtherExpenseType, SubCategory, SyncedTransaction } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -149,6 +154,9 @@ export function Payments() {
   const molds = useAllMolds()
   const otherTypes = useOtherExpenseTypes()
   const aliases = useTransactionAliases()
+  const allTransactions = useAllTransactions()
+  const pendingPayments = usePendingPayments()
+  const duplicatePayments = useDuplicatePayments()
   const [autoAssigning, setAutoAssigning] = React.useState(false)
   const [from, setFrom] = React.useState(params.get('from') ?? '')
   const [to, setTo] = React.useState(params.get('to') ?? '')
@@ -157,7 +165,8 @@ export function Payments() {
     ...(to ? [where('date', '<=', to)] : []),
   ], [from, to])
   const assignedPage = useAssignedTransactionsPage(30, pageFilters, `${from}|${to}`)
-  const { rows: assigned, hasMore: hasMoreAssigned, loading: assignedLoading, loadMore: loadMoreAssigned, refresh: refreshAssigned } = assignedPage
+  const { rows: assignedRows, hasMore: hasMoreAssigned, loading: assignedLoading, loadMore: loadMoreAssigned, refresh: refreshAssigned } = assignedPage
+  const assigned = React.useMemo(() => confirmedTransactions(assignedRows), [assignedRows])
 
   const buildingsById = React.useMemo(() => byId(buildings), [buildings])
   const ownersById = React.useMemo(() => byId(owners), [owners])
@@ -168,6 +177,8 @@ export function Payments() {
   const [tab, setTab] = React.useState(() => (params.get('tab') === 'assigned' ? 'assigned' : 'review'))
   const [popupIdx, setPopupIdx] = React.useState<number | null>(null)
   const [selectedAssigned, setSelectedAssigned] = React.useState<SyncedTransaction | null>(null)
+  const [selectedDuplicate, setSelectedDuplicate] = React.useState<SyncedTransaction | null>(null)
+  const [duplicateBusy, setDuplicateBusy] = React.useState(false)
   const [selected, setSelected] = React.useState<Set<string>>(
     () => new Set((params.get('cat') ?? '').split(',').filter(Boolean)),
   )
@@ -194,6 +205,19 @@ export function Payments() {
       toast.error(error instanceof Error ? error.message : 'Auto-assign failed.')
     } finally {
       setAutoAssigning(false)
+    }
+  }
+
+  async function resolveDuplicate(action: () => Promise<void>, successMessage: string) {
+    setDuplicateBusy(true)
+    try {
+      await action()
+      setSelectedDuplicate(null)
+      toast.success(successMessage)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not resolve payment.')
+    } finally {
+      setDuplicateBusy(false)
     }
   }
 
@@ -247,6 +271,16 @@ export function Payments() {
   }
 
   const total = filteredAssigned.reduce((s, t) => s + t.amount, 0)
+  const [reconciling, setReconciling] = React.useState(false)
+
+  async function runReconciliation() {
+    setReconciling(true)
+    try {
+      const result = await reconcilePendingFinanceTransactions()
+      toast.success(`Reconciliation: ${result.merged} merged, ${result.duplicates} duplicate review, ${result.ambiguous} ambiguous.`)
+    } catch (error) { toast.error(error instanceof Error ? error.message : 'Reconciliation failed.') }
+    finally { setReconciling(false) }
+  }
 
   return (
     <>
@@ -254,12 +288,15 @@ export function Payments() {
         title="Payments"
         subtitle={queue.length > 0 ? `${queue.length} to review` : 'All assigned'}
         actions={
-          <Button asChild size="sm" variant="secondary">
-            <Link to="/payments/sync">
-              <RefreshCw className="size-4" />
-              Sync
-            </Link>
-          </Button>
+          <div className="flex gap-2">
+            <Button asChild size="sm" variant="secondary">
+              <Link to="/payments/sync">
+                <RefreshCw className="size-4" />
+                Sync
+              </Link>
+            </Button>
+            <Button asChild size="sm"><Link to="/payments/new"><Plus className="size-4"/>Payment</Link></Button>
+          </div>
         }
       />
       <div className="p-4">
@@ -274,6 +311,7 @@ export function Payments() {
               )}
             </TabsTrigger>
             <TabsTrigger value="assigned">Assigned ({assigned.length})</TabsTrigger>
+            <TabsTrigger value="pending">Pending ({pendingPayments.length + duplicatePayments.length})</TabsTrigger>
           </TabsList>
 
           <TabsContent value="review" className="space-y-2.5">
@@ -331,6 +369,15 @@ export function Payments() {
                 )}
               </>
             )}
+          </TabsContent>
+
+          <TabsContent value="pending" className="space-y-3">
+            <Button className="w-full" variant="outline" disabled={reconciling} onClick={() => void runReconciliation()}>{reconciling ? 'Reconciling…' : 'Reconcile imported transactions'}</Button>
+            <h3 className="text-sm font-semibold">Awaiting confirmation ({pendingPayments.length})</h3>
+            {pendingPayments.map((txn) => <div key={txn.id} className="flex items-center justify-between gap-2 rounded-lg border p-3"><div><p className="text-sm font-medium">{txn.subCategory} · {txn.payeeName ?? txn.workerId ?? 'Payment'}</p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · {money(txn.amount)} · awaiting confirmation</p></div><Button size="sm" onClick={() => void updateSettlementStatus(txn.id, 'confirmed').then(() => toast.success('Payment confirmed.')).catch((error) => toast.error(error instanceof Error ? error.message : 'Could not confirm payment.'))}>Confirm</Button></div>)}
+            <h3 className="pt-2 text-sm font-semibold">Possible duplicates / ambiguous ({duplicatePayments.length})</h3>
+            {duplicatePayments.map((txn) => <button key={txn.id} type="button" className="w-full rounded-lg border p-3 text-left" onClick={() => setSelectedDuplicate(txn)}><p className="text-sm font-medium">{txn.subCategory} · {money(txn.amount)}</p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · {txn.reconciliationCandidateIds?.length ? 'Choose the matching payment' : 'Possible duplicate — resolve manually'}</p></button>)}
+            {!pendingPayments.length && !duplicatePayments.length && <p className="text-sm text-muted-foreground">No pending payments or duplicates.</p>}
           </TabsContent>
 
           <TabsContent value="assigned" className="space-y-3">
@@ -404,8 +451,11 @@ export function Payments() {
                     {filteredAssigned.map((t) => (
                       <div key={t.id} className="flex items-center gap-2 px-3.5 py-2.5">
                         <div className="min-w-0 flex-1">
-                          <button type="button" className="flex items-center gap-1.5 text-left" onClick={() => setSelectedAssigned(t)}>
+                          <button type="button" className="flex flex-wrap items-center gap-1.5 text-left" onClick={() => setSelectedAssigned(t)}>
                             <Badge variant={t.direction === 'credit' ? 'success' : 'muted'}>{t.subCategory}</Badge>
+                            {t.settlementMode && <Badge variant="outline">{t.settlementMode}</Badge>}
+                            {t.status === 'duplicate' && <Badge variant="warning">duplicate</Badge>}
+                            {t.source && t.source !== 'financeImport' && t.status !== 'duplicate' && <Badge variant={t.status === 'provisional' ? 'warning' : 'secondary'}>{t.status ?? 'confirmed'}</Badge>}
                             <span className="truncate text-sm font-medium">{targetLabel(t)}</span>
                           </button>
                           <p className="text-xs text-muted-foreground">{formatDate(t.date)}{t.description ? ` · ${t.description}` : ''}</p>
@@ -428,6 +478,7 @@ export function Payments() {
           </TabsContent>
         </Tabs>
         {selectedAssigned && <AssignPopup txn={selectedAssigned} index={0} total={1} buildings={buildings} owners={owners} workers={workers} molds={molds} otherTypes={otherTypes} aliases={aliases} onClose={() => { setSelectedAssigned(null); refreshAssigned() }} onDelete={() => { setSelectedAssigned(null); refreshAssigned() }} onNext={() => { setSelectedAssigned(null); refreshAssigned() }} />}
+        {selectedDuplicate && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"><div className="w-full max-w-md space-y-3 rounded-xl bg-card p-4"><h2 className="font-semibold">Resolve possible duplicate</h2><p className="text-sm text-muted-foreground">{selectedDuplicate.subCategory} · {money(selectedDuplicate.amount)} · {formatDate(selectedDuplicate.date)}</p>{(selectedDuplicate.reconciliationCandidateIds ?? []).map((id) => { const candidate = allTransactions.find((row) => row.id === id); if (!candidate) return null; return <Button key={id} disabled={duplicateBusy} className="w-full" variant="outline" onClick={() => void resolveDuplicate(() => candidate.status === 'confirmed' ? markFinanceDuplicateResolved(selectedDuplicate.id, id, 'duplicate') : resolveAmbiguousFinanceDuplicate(selectedDuplicate.id, id), candidate.status === 'confirmed' ? 'Confirmed as a duplicate.' : 'Provisional payment merged.')}>{candidate.status === 'confirmed' ? 'Confirm duplicate of' : 'Match provisional payment'} {candidate.payeeName ?? candidate.workerId ?? candidate.id} · {money(candidate.amount)}</Button> })}{selectedDuplicate.originatedInApp && <Button disabled={duplicateBusy} className="w-full" variant="outline" onClick={() => void resolveDuplicate(() => markFinanceDuplicateResolved(selectedDuplicate.id, selectedDuplicate.originatedInApp!, 'duplicate'), 'Confirmed as a duplicate.')}>Confirm as duplicate of {allTransactions.find((row) => row.id === selectedDuplicate.originatedInApp)?.payeeName ?? 'in-app payment'}</Button>}<Button disabled={duplicateBusy} className="w-full" variant="secondary" onClick={() => void resolveDuplicate(() => markFinanceDuplicateResolved(selectedDuplicate.id, selectedDuplicate.originatedInApp ?? '', 'separate'), 'Marked as separate; it is now in the review queue.')}>Mark as separate payment</Button><Button className="w-full" variant="ghost" onClick={() => setSelectedDuplicate(null)}>Close</Button></div></div>}
       </div>
     </>
   )

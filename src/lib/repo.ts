@@ -3,7 +3,7 @@ import { uuid } from './ids'
 import { todayISO } from './dates'
 import { withWage } from './compute/wage'
 import { billTotals } from './compute/bill'
-import type { Attendance, Building, CategoryMap, FinanceSubcategoryValue, Mold, OtherExpenseType, Owner, Settings, SubCategory, SyncedTransaction, TransactionAlias, Worker, FoodEntry as FoodHistEntry } from './types'
+import type { Attendance, Building, CategoryMap, FinanceSubcategoryValue, Mold, OtherExpenseType, Owner, Settings, SettlementStatus, SubCategory, SyncedTransaction, TransactionAlias, Worker, FoodEntry as FoodHistEntry } from './types'
 import { DEFAULTS, DEFAULT_SHIFT_BLOCKS, normalizeCategoryName } from './constants'
 import { listDomain, listDomainPage, saveSettings, softDeleteDomain, softDeleteAttendanceWithBlocks, writeAttendanceWithBlocks, writeDomain, writeDomainBatch, getDomain, getAccountSettings } from './firestoreData'
 import type { DomainCollection } from './firestoreTypes'
@@ -75,6 +75,69 @@ export async function removeFinanceSubcategoryValue(id:string):Promise<void>{awa
 export async function setTransactionAlias(alias:Omit<TransactionAlias,'id'|'accountId'>):Promise<void>{const items=await activeRows<TransactionAlias>('transactionAliases'),existing=items.find(x=>x.financeCategory===alias.financeCategory&&x.financeSubcategory===alias.financeSubcategory&&x.constructionCategory===alias.constructionCategory&&x.targetType===alias.targetType&&x.targetId===alias.targetId);if(existing)await update('transactionAliases',existing.id,alias);else{const id=uuid();await create('transactionAliases',id,{...alias,id})}}
 export async function removeTransactionAlias(id:string):Promise<void>{await softDeleteDomain('transactionAliases',id)}
 export async function deleteFinanceTransaction(id:string):Promise<void>{await softDeleteDomain('syncedTransactions',id)}
+export async function createInAppPayment(input: Omit<SyncedTransaction, 'id' | 'accountId' | 'createdAt' | 'createdBy' | 'updatedAt' | 'deletedAt' | 'deletedBy' | 'firstSeenAt' | 'lastSeenAmount'>): Promise<string> {
+  const id = uuid(), timestamp = Date.now()
+  await create('syncedTransactions', id, { ...input, id, firstSeenAt: timestamp, updatedAt: timestamp, lastSeenAmount: input.amount })
+  return id
+}
+export async function createFinancePayment(input: Omit<SyncedTransaction, 'id' | 'accountId' | 'createdAt' | 'createdBy' | 'updatedAt' | 'deletedAt' | 'deletedBy' | 'firstSeenAt' | 'lastSeenAmount'>): Promise<string> {
+  return createInAppPayment(input)
+}
+export async function updateSettlementStatus(id: string, status: SettlementStatus): Promise<void> { await update('syncedTransactions', id, { status }) }
+export async function updateWorkerVpa(id: string, values: Pick<Worker, 'vpa' | 'payeeName' | 'bankLabel'>): Promise<void> { await updateWorker(id, values) }
+export async function reconcileFinanceTransactions(rows: SyncedTransaction[], mergedPaymentIds: string[] = []): Promise<void> {
+  const existing = new Set((await getFinanceTransactions()).map((row) => row.id))
+  const creates = rows.filter((row) => !existing.has(row.id)).map((row) => ({ collection: 'syncedTransactions' as const, id: row.id, data: row }))
+  const updates = rows.filter((row) => existing.has(row.id)).map((row) => ({ collection: 'syncedTransactions' as const, id: row.id, data: row }))
+  const paymentUpdates = mergedPaymentIds.filter((id) => existing.has(id)).map((id) => ({ collection: 'syncedTransactions' as const, id, data: { mergedBankTxnId: rows.find((row) => row.originatedInApp === id)?.id } }))
+  await writeDomainBatch(creates, [...updates, ...paymentUpdates])
+}
+export async function markFinanceDuplicateResolved(bankId: string, paymentId: string, outcome: 'duplicate' | 'separate'): Promise<void> {
+  const rows = await getFinanceTransactions()
+  const bank = rows.find((row) => row.id === bankId)
+  const linkedPaymentId = paymentId || bank?.originatedInApp
+  if (outcome === 'duplicate') {
+    if (!linkedPaymentId) throw new Error('Select the in-app payment that is a duplicate.')
+    const payment = rows.find((row) => row.id === linkedPaymentId)
+    if (!bank || !payment || !matchesPaymentPair(bank, payment)) throw new Error('The selected payment no longer matches this imported transaction.')
+    if (payment.status !== 'confirmed') throw new Error('Only a confirmed payment can be marked as a duplicate.')
+    if (bank.reconciliationCandidateIds?.length && !bank.reconciliationCandidateIds.includes(linkedPaymentId)) throw new Error('The selected payment is not a current reconciliation candidate.')
+    await writeDomainBatch([], [{ collection: 'syncedTransactions', id: linkedPaymentId, data: { mergedBankTxnId: bankId } }, { collection: 'syncedTransactions', id: bankId, data: { status: 'duplicate', assignmentStatus: 'assigned', originatedInApp: linkedPaymentId, reconciliationCandidateIds: undefined, reconciliationReviewedSeparate: undefined } }])
+    return
+  }
+  const updates: { collection: 'syncedTransactions'; id: string; data: object }[] = [{ collection: 'syncedTransactions', id: bankId, data: { status: 'confirmed', assignmentStatus: 'needsReview', originatedInApp: undefined, reconciliationCandidateIds: undefined, settlementEntityId: undefined, reconciliationReviewedSeparate: true } }]
+  if (linkedPaymentId && rows.some((row) => row.id === linkedPaymentId && row.mergedBankTxnId === bankId)) {
+    const linkedPayment = rows.find((row) => row.id === linkedPaymentId)!
+    updates.push({ collection: 'syncedTransactions', id: linkedPaymentId, data: { mergedBankTxnId: undefined, ...(linkedPayment.status === 'provisional' ? { status: 'failed' } : {}) } })
+  }
+  await writeDomainBatch([], updates)
+}
+export async function resolveAmbiguousFinanceDuplicate(bankId: string, paymentId: string): Promise<void> {
+  const rows = await getFinanceTransactions()
+  const bank = rows.find((row) => row.id === bankId)
+  const payment = rows.find((row) => row.id === paymentId)
+  if (!bank || !payment || !bank.reconciliationCandidateIds?.includes(paymentId)) throw new Error('The selected payment is not a valid reconciliation candidate.')
+  if (!matchesPaymentPair(bank, payment)) throw new Error('The selected payment no longer matches this imported transaction.')
+  if (payment.status !== 'provisional' && payment.status !== 'confirmed') throw new Error('The selected payment is no longer eligible for reconciliation.')
+  const isConfirmedDuplicate = payment.status === 'confirmed'
+  await writeDomainBatch([], [
+    { collection: 'syncedTransactions', id: paymentId, data: { mergedBankTxnId: bankId } },
+    { collection: 'syncedTransactions', id: bankId, data: {
+      status: isConfirmedDuplicate ? 'duplicate' : 'confirmed', assignmentStatus: 'assigned',
+      workerId: payment.workerId, buildingId: payment.buildingId, moldId: payment.moldId,
+      materialDescription: payment.materialDescription, otherExpenseType: payment.otherExpenseType,
+      settlementEntityId: payment.settlementEntityId, payeeVpa: payment.payeeVpa, payeeName: payment.payeeName,
+      originatedInApp: paymentId, reconciliationCandidateIds: undefined, reconciliationReviewedSeparate: undefined,
+    } },
+  ])
+}
+function matchesPaymentPair(bank: SyncedTransaction, payment: SyncedTransaction): boolean {
+  return bank.source === 'financeImport' && bank.direction === 'debit' &&
+    (payment.source === 'manualOnline' || payment.source === 'upiInApp') && payment.settlementMode === 'online' &&
+    (payment.status === 'provisional' || payment.status === 'confirmed') && !payment.mergedBankTxnId &&
+    bank.amount === payment.amount && bank.date === payment.date && bank.subCategory === payment.subCategory &&
+    !!bank.settlementEntityId && bank.settlementEntityId === payment.settlementEntityId
+}
 export async function setFinanceImportTag(tag:string):Promise<void>{await updateSettings({financeImportTag:tag.trim()||'construction'})}
 export async function getFinanceImportTag():Promise<string>{return (await currentSettings()).financeImportTag?.trim()||'construction'}
 export async function assignTransaction(id:string,patch:Partial<SyncedTransaction>):Promise<void>{await update('syncedTransactions',id,{...patch,assignmentStatus:'assigned'})}
@@ -83,10 +146,19 @@ export async function unassignTransaction(id:string):Promise<void>{await update(
 export async function updateSettings(patch:Partial<Settings>):Promise<void>{const current=await currentSettings();await saveSettings({...current,...patch,updatedAt:Date.now()})}
 
 export async function getFinanceTransactions():Promise<SyncedTransaction[]>{return listDomain<SyncedTransaction>('syncedTransactions')}
+export async function getFinanceReconciliationData() {
+  const [transactions, buildings, owners, workers, aliases] = await Promise.all([
+    listDomain<SyncedTransaction>('syncedTransactions'), listDomain<Building>('buildings'),
+    listDomain<Owner>('owners'), listDomain<Worker>('workers'), listDomain<TransactionAlias>('transactionAliases'),
+  ])
+  return { transactions, buildings, owners, workers, aliases }
+}
 export async function getAssignedFinancePage(pageSize:number,cursor?:DocumentSnapshot,constraints:import('firebase/firestore').QueryConstraint[]=[]){return listDomainPage<SyncedTransaction>('syncedTransactions',[where('assignmentStatus','==','assigned'),...constraints],pageSize,'date',cursor)}
-export async function upsertFinanceTransactions(rows: SyncedTransaction[], retiredIds: string[] = []): Promise<void> {
-  const existingIds = new Set((await getFinanceTransactions()).map((row) => row.id))
+export async function upsertFinanceTransactions(rows: SyncedTransaction[], retiredFingerprintIds: string[] = [], mergedPaymentIds: string[] = []): Promise<void> {
+  const existingRows = await getFinanceTransactions()
+  const existingIds = new Set(existingRows.map((row) => row.id))
   const creates = rows.filter((row) => !existingIds.has(row.id)).map((row) => ({ collection: 'syncedTransactions' as const, id: row.id, data: row }))
   const updates = rows.filter((row) => existingIds.has(row.id)).map((row) => ({ collection: 'syncedTransactions' as const, id: row.id, data: row }))
-  await writeDomainBatch(creates, updates, retiredIds.map((id) => ({ collection: 'syncedTransactions' as const, id })))
+  const paymentUpdates = mergedPaymentIds.filter((id) => existingIds.has(id)).map((id) => ({ collection: 'syncedTransactions' as const, id, data: { mergedBankTxnId: rows.find((row) => row.originatedInApp === id)?.id } }))
+  await writeDomainBatch(creates, [...updates, ...paymentUpdates], retiredFingerprintIds.filter((id) => existingIds.has(id)).map((id) => ({ collection: 'syncedTransactions' as const, id })))
 }
