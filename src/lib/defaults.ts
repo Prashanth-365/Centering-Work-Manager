@@ -13,6 +13,7 @@ export function defaultSettings(): Settings {
     defaultMaxDaysPerWeek: DEFAULTS.maxDaysPerWeek,
     collectAlertDays: DEFAULTS.collectAlertDays,
     weekStartsOn: DEFAULTS.weekStartsOn,
+    financeImportTag: 'construction',
     encryptBackup: true,
     theme: 'dark',
     appLock: { enabled: false },

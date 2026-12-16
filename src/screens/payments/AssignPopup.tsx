@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight, RefreshCw, Tag } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight, RefreshCw, Tag, Trash2 } from 'lucide-react'
 import {
   Dialog,
   DialogContent,
@@ -11,13 +11,16 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Field } from '@/components/Field'
-import { assignTransaction, createOtherExpenseType, quickCreateWorker } from '@/lib/repo'
+import { assignTransaction, createOtherExpenseType, deleteFinanceTransaction, quickCreateWorker, setFinanceSubcategoryValue, setTransactionAlias } from '@/lib/repo'
 import { SUBCATEGORY_FIELDS } from '@/lib/constants'
 import { byId, buildingName } from '@/lib/select'
 import { formatDate } from '@/lib/dates'
 import { money } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { Building, Mold, OtherExpenseType, Owner, SyncedTransaction, Worker } from '@/lib/types'
+import { canAutoAssign, suggestFinanceAssignment } from '@/lib/financeMatching'
+import { rankRecentBuildings } from '@/lib/financeMatching'
+import type { TransactionAlias } from '@/lib/types'
 
 /** Tries to match a tag against entity lists and returns a suggested id/value. */
 function matchTag(
@@ -84,6 +87,8 @@ interface AssignPopupProps {
   workers: Worker[]
   molds: Mold[]
   otherTypes: OtherExpenseType[]
+  aliases: TransactionAlias[]
+  onDelete: () => void
   onClose: () => void
   onNext: () => void
 }
@@ -97,17 +102,18 @@ export function AssignPopup({
   workers,
   molds,
   otherTypes,
+  aliases,
+  onDelete,
   onClose,
   onNext,
 }: AssignPopupProps) {
   const fields = SUBCATEGORY_FIELDS[txn.subCategory] ?? []
   const ownersById = React.useMemo(() => byId(owners), [owners])
 
-  // Compute suggestions from tags once per transaction.
+  const financeSuggestion = React.useMemo(() => suggestFinanceAssignment(txn, { buildings, owners, workers, molds, aliases }), [txn, buildings, owners, workers, molds, aliases])
   const suggestions = React.useMemo(
-    () => suggestFromTags(txn.tags ?? [], buildings, owners, workers, molds, ownersById),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [txn.id],
+    () => financeSuggestion.confidence !== 'none' ? financeSuggestion : suggestFromTags(txn.tags ?? [], buildings, owners, workers, molds, ownersById),
+    [financeSuggestion, txn.tags, txn.id, buildings, owners, workers, molds, ownersById],
   )
 
   const [buildingId, setBuildingId] = React.useState(txn.buildingId ?? suggestions.buildingId)
@@ -116,8 +122,10 @@ export function AssignPopup({
   const [material, setMaterial] = React.useState(txn.materialDescription ?? txn.description ?? '')
   const [otherType, setOtherType] = React.useState(txn.otherExpenseType)
   const [saving, setSaving] = React.useState(false)
+  const [aliasSaved, setAliasSaved] = React.useState(false)
+  const [error, setError] = React.useState('')
 
-  // Reset state when txn changes.
+  // Reset assignment fields when the selected transaction or suggestions change.
   React.useEffect(() => {
     setBuildingId(txn.buildingId ?? suggestions.buildingId)
     setMoldId(txn.moldId ?? suggestions.moldId)
@@ -125,8 +133,9 @@ export function AssignPopup({
     setMaterial(txn.materialDescription ?? txn.description ?? '')
     setOtherType(txn.otherExpenseType)
     setSaving(false)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [txn.id])
+    setAliasSaved(false)
+    setError('')
+  }, [txn.id, suggestions.buildingId, suggestions.moldId, suggestions.workerId])
 
   const buildingMolds = molds.filter((m) => m.buildingId === buildingId)
   const isCredit = txn.direction === 'credit'
@@ -140,23 +149,71 @@ export function AssignPopup({
 
   async function doAssign() {
     setSaving(true)
-    const patch: Partial<SyncedTransaction> = {}
-    if (fields.includes('building')) patch.buildingId = buildingId
-    if (fields.includes('mold')) patch.moldId = moldId
-    if (fields.includes('worker')) patch.workerId = workerId
-    if (fields.includes('materialDescription')) patch.materialDescription = material.trim()
-    if (fields.includes('otherExpenseType')) patch.otherExpenseType = otherType
-    await assignTransaction(txn.id, patch)
+    setError('')
+    try {
+      const patch: Partial<SyncedTransaction> = {}
+      if (fields.includes('building')) patch.buildingId = buildingId
+      if (fields.includes('mold')) patch.moldId = moldId
+      if (fields.includes('worker')) patch.workerId = workerId
+      if (fields.includes('materialDescription')) patch.materialDescription = material.trim()
+      if (fields.includes('otherExpenseType')) patch.otherExpenseType = otherType
+      await assignTransaction(txn.id, patch)
+      const aliasTarget = fields.includes('building')
+        ? owners.find((owner) => owner.id === buildings.find((building) => building.id === buildingId)?.ownerId)?.id
+        : fields.includes('worker') ? workerId : undefined
+      if (txn.financeCategory && txn.financeSubcategory && aliasTarget) {
+        await setTransactionAlias({
+          financeCategory: txn.financeCategory,
+          financeSubcategory: txn.financeSubcategory,
+          constructionCategory: txn.subCategory as import('@/lib/types').SubCategory,
+          targetType: fields.includes('building') ? 'owner' : 'worker',
+          targetId: aliasTarget,
+        })
+      }
+      if (txn.financeSubcategory && (txn.subCategory === 'Material' || txn.subCategory === 'OtherExpense')) {
+        await setFinanceSubcategoryValue(txn.subCategory, txn.financeSubcategory)
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not assign transaction.')
+      setSaving(false)
+      throw e
+    }
+  }
+
+  async function doAutoAssign() {
+    if (!canAutoAssign(txn, financeSuggestion)) return
+    setSaving(true)
+    setError('')
+    try {
+      await assignTransaction(txn.id, { buildingId: financeSuggestion.buildingId, moldId: financeSuggestion.moldId, workerId: financeSuggestion.workerId })
+      onNext()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not assign transaction.')
+      setSaving(false)
+    }
+  }
+
+  async function saveAlias() {
+    if (!txn.financeCategory || !txn.financeSubcategory) return
+    const targetId = fields.includes('building')
+      ? owners.find((owner) => owner.id === buildings.find((building) => building.id === buildingId)?.ownerId)?.id
+      : fields.includes('worker') ? workerId : undefined
+    if (!targetId) return
+    try { await setTransactionAlias({
+      financeCategory: txn.financeCategory,
+      financeSubcategory: txn.financeSubcategory,
+      constructionCategory: txn.subCategory as import('@/lib/types').SubCategory,
+      targetType: fields.includes('building') ? 'owner' : 'worker',
+      targetId,
+    }); setAliasSaved(true) } catch (e) { setError(e instanceof Error ? e.message : 'Could not save alias.') }
   }
 
   async function assignAndNext() {
-    await doAssign()
-    onNext()
+    try { await doAssign(); onNext() } catch { /* the dialog displays the write error */ }
   }
 
   async function assignAndClose() {
-    await doAssign()
-    onClose()
+    try { await doAssign(); onClose() } catch { /* the dialog displays the write error */ }
   }
 
   const hasSuggestion =
@@ -235,6 +292,8 @@ export function AssignPopup({
           </div>
         </div>
 
+        {txn.financeCategory && <p className="text-xs text-muted-foreground">Finance category: {txn.financeCategory}{txn.financeSubcategory ? ` · ${txn.financeSubcategory}` : ''}</p>}
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
         {hasSuggestion && (
           <p className="flex items-center gap-1 text-xs text-muted-foreground">
             <Tag className="size-3 text-primary" />
@@ -247,7 +306,7 @@ export function AssignPopup({
           {fields.includes('building') && (
             <Field label="Building">
               <Combobox
-                options={buildings.map((b) => ({
+                options={rankRecentBuildings(buildings, molds).map((b) => ({
                   value: b.id,
                   label: buildingName(b, ownersById),
                   sublabel: b.location,
@@ -317,7 +376,10 @@ export function AssignPopup({
           )}
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {canAutoAssign(txn, financeSuggestion) && <Button onClick={doAutoAssign} disabled={saving} size="sm">Auto-assign safe match</Button>}
+          {!!txn.financeCategory && !!txn.financeSubcategory && (fields.includes('building') || fields.includes('worker')) && <Button variant="outline" size="sm" disabled={aliasSaved || (fields.includes('building') ? !buildingId : !workerId)} onClick={saveAlias}>{aliasSaved ? 'Alias saved' : 'Save as alias'}</Button>}
+          <Button variant="ghost" size="sm" onClick={async () => { try { await deleteFinanceTransaction(txn.id); onDelete() } catch (e) { setError(e instanceof Error ? e.message : 'Could not delete transaction.') } }}><Trash2 className="size-4" /> Delete</Button>
           <Button
             onClick={assignAndNext}
             disabled={!canAssign || saving}

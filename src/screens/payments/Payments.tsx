@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { CheckCircle2, Inbox, RefreshCw, Undo2 } from 'lucide-react'
+import { where } from 'firebase/firestore'
+import { CheckCircle2, Inbox, RefreshCw, Undo2, WandSparkles } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
 import { Badge } from '@/components/ui/badge'
@@ -14,10 +15,13 @@ import {
   useOtherExpenseTypes,
   useOwners,
   useReviewQueue,
-  useTransactions,
+  useAssignedTransactionsPage,
+  useTransactionAliases,
   useWorkers,
 } from '@/lib/hooks'
-import { unassignTransaction } from '@/lib/repo'
+import { autoAssignFinanceTransactions, unassignTransaction } from '@/lib/repo'
+import { canAutoAssign, suggestFinanceAssignment } from '@/lib/financeMatching'
+import { toast } from '@/lib/toast'
 import { byId, buildingName } from '@/lib/select'
 import { formatDate } from '@/lib/dates'
 import { money } from '@/lib/format'
@@ -139,12 +143,21 @@ function buildCategoryDefs(otherTypes: OtherExpenseType[]): CatDef[] {
 export function Payments() {
   const [params] = useSearchParams()
   const queue = useReviewQueue()
-  const allTxns = useTransactions()
   const buildings = useBuildings()
   const owners = useOwners()
   const workers = useWorkers()
   const molds = useAllMolds()
   const otherTypes = useOtherExpenseTypes()
+  const aliases = useTransactionAliases()
+  const [autoAssigning, setAutoAssigning] = React.useState(false)
+  const [from, setFrom] = React.useState(params.get('from') ?? '')
+  const [to, setTo] = React.useState(params.get('to') ?? '')
+  const pageFilters = React.useMemo(() => [
+    ...(from ? [where('date', '>=', from)] : []),
+    ...(to ? [where('date', '<=', to)] : []),
+  ], [from, to])
+  const assignedPage = useAssignedTransactionsPage(30, pageFilters, `${from}|${to}`)
+  const { rows: assigned, hasMore: hasMoreAssigned, loading: assignedLoading, loadMore: loadMoreAssigned, refresh: refreshAssigned } = assignedPage
 
   const buildingsById = React.useMemo(() => byId(buildings), [buildings])
   const ownersById = React.useMemo(() => byId(owners), [owners])
@@ -154,11 +167,35 @@ export function Payments() {
   // Deep-link state (Dashboard overhead → assigned tab, filtered by category + period).
   const [tab, setTab] = React.useState(() => (params.get('tab') === 'assigned' ? 'assigned' : 'review'))
   const [popupIdx, setPopupIdx] = React.useState<number | null>(null)
+  const [selectedAssigned, setSelectedAssigned] = React.useState<SyncedTransaction | null>(null)
   const [selected, setSelected] = React.useState<Set<string>>(
     () => new Set((params.get('cat') ?? '').split(',').filter(Boolean)),
   )
-  const [from, setFrom] = React.useState(params.get('from') ?? '')
-  const [to, setTo] = React.useState(params.get('to') ?? '')
+  const sortedQueue = React.useMemo(
+    () => [...queue].sort((a, b) => {
+      if (a.assignmentStatus !== b.assignmentStatus) return a.assignmentStatus === 'needsReview' ? -1 : 1
+      return a.date < b.date ? 1 : -1
+    }),
+    [queue],
+  )
+
+  const safeAssignments = React.useMemo(() => sortedQueue.flatMap((txn) => {
+    const suggestion = suggestFinanceAssignment(txn, { buildings, owners, workers, molds, aliases })
+    return canAutoAssign(txn, suggestion) ? [{ id: txn.id, patch: { buildingId: suggestion.buildingId, moldId: suggestion.moldId, workerId: suggestion.workerId } }] : []
+  }), [sortedQueue, buildings, owners, workers, molds, aliases])
+
+  async function autoAssignSafeMatches() {
+    if (!safeAssignments.length || autoAssigning) return
+    setAutoAssigning(true)
+    try {
+      const count = await autoAssignFinanceTransactions(safeAssignments)
+      toast.success(`${count} transaction${count === 1 ? '' : 's'} auto-assigned.`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Auto-assign failed.')
+    } finally {
+      setAutoAssigning(false)
+    }
+  }
 
   // Re-apply when the URL params change (e.g. navigating in again from the dashboard).
   React.useEffect(() => {
@@ -171,24 +208,6 @@ export function Payments() {
 
   const catDefs = React.useMemo(() => buildCategoryDefs(otherTypes), [otherTypes])
   const matchByKey = React.useMemo(() => new Map(catDefs.map((d) => [d.key, d.match])), [catDefs])
-
-  const sortedQueue = React.useMemo(
-    () =>
-      [...queue].sort((a, b) => {
-        if (a.assignmentStatus !== b.assignmentStatus)
-          return a.assignmentStatus === 'needsReview' ? -1 : 1
-        return a.date < b.date ? 1 : -1
-      }),
-    [queue],
-  )
-
-  const assigned = React.useMemo(
-    () =>
-      allTxns
-        .filter((t) => t.assignmentStatus === 'assigned')
-        .sort((a, b) => (a.date < b.date ? 1 : -1)),
-    [allTxns],
-  )
 
   // Date-range filtered, then category filtered (empty selection = all categories).
   const dateFiltered = React.useMemo(
@@ -258,11 +277,12 @@ export function Payments() {
           </TabsList>
 
           <TabsContent value="review" className="space-y-2.5">
+            {safeAssignments.length > 0 && <Button variant="secondary" className="w-full" disabled={autoAssigning} onClick={autoAssignSafeMatches}><WandSparkles />Auto-assign {safeAssignments.length} safe match{safeAssignments.length === 1 ? '' : 'es'}</Button>}
             {sortedQueue.length === 0 ? (
               <EmptyState
                 icon={CheckCircle2}
                 title="Nothing to review"
-                description="Sync your transaction app to pull in new Construction entries."
+                description="Sync your transaction app to pull in entries with the configured import tag."
                 action={
                   <Button asChild variant="secondary">
                     <Link to="/payments/sync">
@@ -295,7 +315,13 @@ export function Payments() {
                     workers={workers}
                     molds={molds}
                     otherTypes={otherTypes}
+                    aliases={aliases}
                     onClose={() => setPopupIdx(null)}
+                    onDelete={() => {
+                      const next = popupIdx + 1
+                      if (next < sortedQueue.length) setPopupIdx(next)
+                      else setPopupIdx(null)
+                    }}
                     onNext={() => {
                       const next = popupIdx + 1
                       if (next < sortedQueue.length) setPopupIdx(next)
@@ -308,7 +334,7 @@ export function Payments() {
           </TabsContent>
 
           <TabsContent value="assigned" className="space-y-3">
-            {assigned.length === 0 ? (
+            {assigned.length === 0 && !hasMoreAssigned && !assignedLoading ? (
               <EmptyState icon={Inbox} title="No assigned payments yet" />
             ) : (
               <>
@@ -328,6 +354,8 @@ export function Payments() {
                     </Button>
                   )}
                 </div>
+                <p className="text-xs text-muted-foreground">Showing {assigned.length}{hasMoreAssigned ? '+' : ''} assigned transactions in this date range.</p>
+                {assigned.length === 0 && assignedLoading && <p className="py-4 text-center text-sm text-muted-foreground">Loading assigned transactions…</p>}
 
                 {/* Category multi-select */}
                 <div className="no-scrollbar -mx-4 flex gap-1.5 overflow-x-auto px-4">
@@ -369,22 +397,22 @@ export function Payments() {
                   <span className="tabular font-medium text-foreground">{money(total)}</span>
                 </div>
 
-                {filteredAssigned.length === 0 ? (
+                {filteredAssigned.length === 0 && !hasMoreAssigned ? (
                   <EmptyState icon={Inbox} title="No matches" description="Try adjusting the date range or categories." />
-                ) : (
+                ) : filteredAssigned.length > 0 ? (
                   <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
                     {filteredAssigned.map((t) => (
                       <div key={t.id} className="flex items-center gap-2 px-3.5 py-2.5">
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
+                          <button type="button" className="flex items-center gap-1.5 text-left" onClick={() => setSelectedAssigned(t)}>
                             <Badge variant={t.direction === 'credit' ? 'success' : 'muted'}>{t.subCategory}</Badge>
                             <span className="truncate text-sm font-medium">{targetLabel(t)}</span>
-                          </div>
-                          <p className="text-xs text-muted-foreground">{formatDate(t.date)}</p>
+                          </button>
+                          <p className="text-xs text-muted-foreground">{formatDate(t.date)}{t.description ? ` · ${t.description}` : ''}</p>
                         </div>
                         <span className="tabular text-sm font-semibold">{money(t.amount)}</span>
                         <button
-                          onClick={() => unassignTransaction(t.id)}
+                          onClick={() => void unassignTransaction(t.id).then(refreshAssigned).catch((error) => toast.error(error instanceof Error ? error.message : 'Could not unassign transaction.'))}
                           className="flex size-8 items-center justify-center rounded-full text-muted-foreground transition hover:bg-accent"
                           aria-label="Unassign"
                         >
@@ -393,11 +421,13 @@ export function Payments() {
                       </div>
                     ))}
                   </div>
-                )}
+                ) : null}
+                {hasMoreAssigned && <Button variant="outline" className="w-full" disabled={assignedLoading} onClick={() => void loadMoreAssigned().catch((error) => toast.error(error instanceof Error ? error.message : 'Could not load assigned transactions.'))}>{assignedLoading ? 'Loading…' : 'Load more'}</Button>}
               </>
             )}
           </TabsContent>
         </Tabs>
+        {selectedAssigned && <AssignPopup txn={selectedAssigned} index={0} total={1} buildings={buildings} owners={owners} workers={workers} molds={molds} otherTypes={otherTypes} aliases={aliases} onClose={() => { setSelectedAssigned(null); refreshAssigned() }} onDelete={() => { setSelectedAssigned(null); refreshAssigned() }} onNext={() => { setSelectedAssigned(null); refreshAssigned() }} />}
       </div>
     </>
   )

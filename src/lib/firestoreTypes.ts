@@ -7,3 +7,5 @@ export type DomainCollection =
   | 'syncedTransactions'
   | 'otherExpenseTypes'
   | 'categoryMap'
+  | 'financeSubcategoryValues'
+  | 'transactionAliases'

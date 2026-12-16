@@ -1,10 +1,11 @@
 import * as React from 'react'
-import { orderBy, where } from 'firebase/firestore'
+import { orderBy, where, type DocumentSnapshot, type QueryConstraint } from 'firebase/firestore'
 import { accountQuery, watchDomain, watchOne, watchSettings } from './firestoreData'
 import { firestore } from './firebase'
 import { defaultSettings } from './defaults'
-import type { Attendance, Building, CategoryMap, Mold, OtherExpenseType, Owner, Settings, SubCategory, SyncedTransaction, Worker } from './types'
+import type { Attendance, Building, CategoryMap, FinanceSubcategoryValue, Mold, OtherExpenseType, Owner, Settings, SubCategory, SyncedTransaction, TransactionAlias, Worker } from './types'
 import type { DomainCollection } from './firestoreTypes'
+import { getAssignedFinancePage } from './repo'
 
 function useCollection<T>(name: DomainCollection, constraints: Parameters<typeof accountQuery>[1] = [], fallback: T[] = []): T[] {
   const [rows, setRows] = React.useState<T[]>([])
@@ -14,6 +15,56 @@ function useCollection<T>(name: DomainCollection, constraints: Parameters<typeof
     return watchDomain<T>(name, setRows, () => setRows(fallback), constraints)
   }, [name, JSON.stringify(constraints)])
   return rows
+}
+
+export function useAssignedTransactionsPage(pageSize = 30, filters: QueryConstraint[] = [], filterKey = '') {
+  const [rows, setRows] = React.useState<SyncedTransaction[]>([])
+  const [cursor, setCursor] = React.useState<DocumentSnapshot>()
+  const [hasMore, setHasMore] = React.useState(true)
+  const [loading, setLoading] = React.useState(false)
+  const [refreshVersion, setRefreshVersion] = React.useState(0)
+  const filtersRef = React.useRef(filters)
+  filtersRef.current = filters
+  const filterRef = React.useRef(filterKey)
+  filterRef.current = filterKey
+  React.useEffect(() => {
+    let active = true
+    const requestedFilter = filterKey
+    setRows([])
+    setCursor(undefined)
+    setHasMore(true)
+    setLoading(true)
+    void getAssignedFinancePage(pageSize, undefined, filtersRef.current).then((page) => {
+      if (!active || filterRef.current !== requestedFilter) return
+      setRows(page.rows)
+      setCursor(page.cursor)
+      setHasMore(page.hasMore)
+    }).catch(() => {
+      if (active && filterRef.current === requestedFilter) setHasMore(false)
+    }).finally(() => {
+      if (active && filterRef.current === requestedFilter) setLoading(false)
+    })
+    return () => { active = false }
+  }, [filterKey, pageSize, refreshVersion])
+  const refresh = React.useCallback(() => setRefreshVersion((version) => version + 1), [])
+  const loadMore = React.useCallback(async () => {
+    if (loading || !hasMore) return
+    setLoading(true)
+    const requestedFilter = filterKey
+    try {
+      const page = await getAssignedFinancePage(pageSize, cursor, filtersRef.current)
+      if (filterRef.current !== requestedFilter) return
+      setRows((current) => cursor ? [...current, ...page.rows] : page.rows)
+      setCursor(page.cursor)
+      setHasMore(page.hasMore)
+    } catch (error) {
+      if (filterRef.current === requestedFilter) setHasMore(false)
+      throw error
+    } finally {
+      if (filterRef.current === requestedFilter) setLoading(false)
+    }
+  }, [pageSize, cursor, filterKey, loading, hasMore])
+  return { rows, hasMore, loading, loadMore, refresh }
 }
 
 function useDocument<T>(name: DomainCollection, id?: string): T | undefined {
@@ -114,6 +165,14 @@ export function useOtherExpenseTypes() {
 
 export function useCategoryMap() {
   return useCollection<CategoryMap>('categoryMap', [orderBy('sourceName')])
+}
+
+export function useFinanceSubcategoryValues() {
+  return useCollection<FinanceSubcategoryValue>('financeSubcategoryValues', [orderBy('value')])
+}
+
+export function useTransactionAliases() {
+  return useCollection<TransactionAlias>('transactionAliases', [orderBy('financeSubcategory')])
 }
 
 export function useReviewCount() {

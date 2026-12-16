@@ -96,10 +96,10 @@ Core relationships:
 
 ### Finance transaction import and assignment
 
-- The Sync screen reads a user-selected finance-app backup. It accepts plain JSON or attempts to decrypt supported encrypted export shapes; decryption occurs in memory and only Construction transactions are persisted.
-- `src/lib/crypto.ts` → `decryptFlexible()` is the finance-export crypto interoperability point. `src/lib/sync.ts` parses the export, resolves source subcategory names through `categoryMap`, and imports only Construction transactions.
+- The Sync screen reads a user-selected finance-app backup. It accepts plain JSON or attempts to decrypt supported encrypted export shapes; decryption occurs in memory and transactions carrying the account-configured import tag (default `construction`) are persisted.
+- `src/lib/crypto.ts` → `decryptFlexible()` is the finance-export crypto interoperability point. `src/lib/sync.ts` resolves category IDs against that file's own `categories` table, stores IDs and names as provenance, and maps by resolved names. Numeric category IDs are export-local and are never mapping keys.
 - Transactions are keyed by the source UUID `id`, never by a sequence number. New transactions enter the review queue. If an assigned transaction's amount changes it is flagged for review without dropping its assignment. A matching import fingerprint can carry an assignment across a changed transaction ID.
-- Category mapping is configurable. Owner receipts are assigned to a building and optionally a mold; wage/advance/food/transport/rent to a worker; material to a description; other expenses to a custom type.
+- Category mapping is configurable. Owner receipts are assigned to a building and optionally a mold; wage/advance/food/transport/rent to a worker; material to a description; other expenses to a custom type. Exact source-name/alias matches may be safely auto-assigned; ambiguous matches remain in review. Assigned history is fetched with account-scoped cursor pagination.
 - Imported finance transactions are not writable back to the finance app. The Google Drive backup feature is for Centering Manager's own backup; it does not provide access to another app's private Drive backup.
 
 ## Money rules that must remain separate

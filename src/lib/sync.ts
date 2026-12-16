@@ -1,17 +1,14 @@
-// Reading the transaction app's backup and upserting its `Construction`
-// transactions into syncedTransactions — keyed on `id`, NEVER slNo (slNo
+// Reading tagged transactions from the transaction app's backup and upserting
+// them into syncedTransactions — keyed on `id`, NEVER slNo (slNo
 // re-sequences on backdated inserts).
 //
 // Two source shapes are handled:
-//   1. The documented shape (§8) — e.g. FinSight's `dumpAll()` export:
+//   1. The documented shape (§8) — e.g. a Finance app JSON export:
 //      { data: { categories:[{id, name, parentId}],
 //      transactions:[{id, dateTime, categoryId, subCategoryId, amount, txnType,
-//      importFingerprint, …}] } }. Transactions carry only NUMERIC category ids;
-//      the string "Construction" lives solely in `categories`. We therefore JOIN
-//      by id: find the "Construction" category by name, collect its id + every
-//      child id, and keep a txn whose `categoryId` OR `subCategoryId` is in that
-//      set. The leaf sub-category name → our type via the categoryMap (+ a
-//      normalized auto-match).
+//      importFingerprint, tags, …}] } }. Transactions may carry numeric category
+//      IDs; resolve them against this export and select using the configured tag.
+//      Resolved names map to app categories through categoryMap.
 //   2. A heuristic fallback for older/unknown exports (string category fields).
 import { decryptFlexible } from './crypto'
 import {
@@ -21,13 +18,13 @@ import {
   normalizeCategoryName,
 } from './constants'
 import { now } from './ids'
-import { getCategoryMap, setCategoryMap, getFinanceTransactions, upsertFinanceTransactions } from './repo'
+import { getCategoryMap, getFinanceCategoryMap, getFinanceImportTag, setCategoryMap, setFinanceCategoryMap, getFinanceTransactions, upsertFinanceTransactions } from './repo'
 import type { SubCategory, SyncedTransaction, TxnDirection } from './types'
 
 const ID_KEYS = ['id', 'uuid', 'uid', 'txnId', 'transactionId']
 const DATE_KEYS = ['dateTime', 'date', 'txnDate', 'transactionDate', 'createdAt', 'time', 'timestamp']
 const AMOUNT_KEYS = ['amount', 'amt', 'value', 'total']
-const CAT_KEYS = ['category', 'cat']
+const CAT_KEYS = ['category', 'categoryName', 'cat']
 const SUB_KEYS = ['subCategory', 'subcategory', 'subCat', 'sub']
 const DESC_KEYS = ['description', 'note', 'notes', 'desc', 'remark', 'remarks', 'narration', 'particulars']
 const DIR_KEYS = ['direction', 'txnType', 'type', 'flow', 'kind', 'drcr']
@@ -93,6 +90,10 @@ export interface RawTxn {
   subCategory: SubCategory
   /** The raw source sub-category name (pre-mapping). */
   typeName?: string
+  financeCategoryId?: string
+  financeCategory?: string
+  financeSubcategoryId?: string
+  financeSubcategory?: string
   importFingerprint?: string
   description?: string
   tags?: string[]
@@ -115,14 +116,9 @@ function topLevelCategoryNames(cats: AnyObj[]): string[] {
 const CAT_ID_KEYS = ['categoryId', 'categoryID', 'catId', 'category']
 const SUBCAT_ID_KEYS = ['subCategoryId', 'subCategoryID', 'subcategoryId', 'subCatId']
 
-/** Parse the documented {categories, transactions} shape — e.g. FinSight's
- * `dumpAll()` export. Transactions carry only NUMERIC category ids; the string
- * "Construction" lives solely in `categories`, so we JOIN by id: collect the
- * Construction category's id + every child id, then keep a txn whose `categoryId`
- * OR `subCategoryId` is in that set. Returns null if this isn't the documented
- * shape (so the caller can fall back to the heuristic). THROWS a descriptive
- * error if it IS the documented shape but has no "Construction" category. */
-function extractDocumented(root: unknown): RawTxn[] | null {
+/** Parse the documented {categories, transactions} shape, resolving export-local
+ * category IDs to names and selecting only transactions with the configured tag. */
+function extractDocumented(root: unknown, filterTag: string): RawTxn[] | null {
   const r = (root ?? {}) as AnyObj
   const data = ((r.data as AnyObj) ?? r) as AnyObj
   const categories = data.categories
@@ -130,32 +126,14 @@ function extractDocumented(root: unknown): RawTxn[] | null {
   if (!Array.isArray(categories) || !Array.isArray(transactions)) return null
 
   const cats = categories as AnyObj[]
-  // "Construction" is a user-created category — match by name, never a hard-coded id.
-  const construction =
-    cats.find(
-      (c) => normalizeCategoryName(String(c.name ?? '')) === 'construction' && parentIdOf(c) == null,
-    ) ?? cats.find((c) => normalizeCategoryName(String(c.name ?? '')) === 'construction')
-  if (!construction) {
-    // The file IS a finance export, but there's no Construction category — say
-    // what we saw so the user can fix it (never fail silently).
-    const names = topLevelCategoryNames(cats)
-    throw new Error(
-      names.length
-        ? `No "Construction" category was found in this export. Top-level categories seen: ${names.join(
-            ', ',
-          )}. Add or rename one to "Construction" in the finance app, then export again.`
-        : 'No "Construction" category was found — this export has no top-level categories.',
-    )
-  }
-  const constructionId = String(construction.id ?? '')
-  if (!constructionId) return null
-
-  // id → category name, and the set of Construction's own id + all its child ids.
+  // IDs are export-local; only use them to resolve names within this file.
   const nameById = new Map<string, string>()
-  const constructionIds = new Set<string>([constructionId])
+  const categoryById = new Map<string, AnyObj>()
   for (const c of cats) {
-    if (c.id != null) nameById.set(String(c.id), String(c.name ?? ''))
-    if (String(parentIdOf(c) ?? '') === constructionId) constructionIds.add(String(c.id))
+    if (c.id != null) {
+      nameById.set(String(c.id), String(c.name ?? ''))
+      categoryById.set(String(c.id), c)
+    }
   }
 
   const out: RawTxn[] = []
@@ -164,21 +142,22 @@ function extractDocumented(root: unknown): RawTxn[] | null {
     const subRaw = pick(t, SUBCAT_ID_KEYS)
     const catId = catRaw != null ? String(catRaw) : ''
     const subId = subRaw != null ? String(subRaw) : ''
-    // Belongs to Construction if either id resolves into the Construction subtree.
-    if (!constructionIds.has(catId) && !constructionIds.has(subId)) continue
+    const tags = normTags(pick(t, TAGS_KEYS))
+    if (!tags?.some((tag) => normalizeCategoryName(tag) === normalizeCategoryName(filterTag))) continue
 
     const id = strOrUndef(pick(t, ID_KEYS))
     if (!id) continue // require a stable id; never slNo
     const amount = Math.abs(Number(t.amount ?? 0)) // amount is always positive; direction is in txnType
     if (Number.isNaN(amount)) continue
 
-    // The classifiable name is the leaf sub-category: prefer subCategoryId's name,
-    // else categoryId's name when the txn is filed on a Construction *child*.
-    const rawName =
-      (subId ? nameById.get(subId) : undefined) ??
-      (catId && catId !== constructionId ? nameById.get(catId) : undefined) ??
-      String(pick(t, SUB_KEYS) ?? '')
-    const type = autoMatchSubCategory(rawName)
+    const category = catId ? categoryById.get(catId) : undefined
+    const subcategory = subId ? categoryById.get(subId) : undefined
+    const parent = subcategory && parentIdOf(subcategory) != null ? categoryById.get(String(parentIdOf(subcategory))) : undefined
+    const categoryName = nameById.get(catId) ?? (typeof pick(t, CAT_KEYS) === 'string' ? String(pick(t, CAT_KEYS)) : undefined)
+    const subcategoryName = nameById.get(subId) ?? (typeof pick(t, SUB_KEYS) === 'string' ? String(pick(t, SUB_KEYS)) : undefined)
+    const topCategoryName = parent ? String(parent.name ?? '') : categoryName ?? ''
+    const rawName = subcategoryName || String(pick(t, SUB_KEYS) ?? '')
+    const type = autoMatchSubCategory(topCategoryName) !== 'OtherExpense' ? autoMatchSubCategory(topCategoryName) : autoMatchSubCategory(rawName)
     const dt = pick(t, DATE_KEYS)
     out.push({
       id,
@@ -188,6 +167,10 @@ function extractDocumented(root: unknown): RawTxn[] | null {
       direction: normDir(pick(t, DIR_KEYS), type),
       subCategory: type,
       typeName: rawName || undefined,
+      financeCategoryId: category?.id != null ? String(category.id) : catId || undefined,
+      financeCategory: topCategoryName || undefined,
+      financeSubcategoryId: subcategory?.id != null ? String(subcategory.id) : subId || undefined,
+      financeSubcategory: rawName || undefined,
       importFingerprint: strOrUndef(pick(t, FP_KEYS)),
       description: strOrUndef(pick(t, DESC_KEYS)),
       tags: normTags(pick(t, TAGS_KEYS)),
@@ -238,15 +221,16 @@ function findTransactions(root: unknown): AnyObj[] {
   return best
 }
 
-function extractHeuristic(root: unknown): RawTxn[] {
+function extractHeuristic(root: unknown, filterTag: string): RawTxn[] | null {
   const arr = findTransactions(root)
+  if (!arr.length) return null
   const out: RawTxn[] = []
   for (const t of arr) {
     if (!t || typeof t !== 'object') continue
     const idVal = strOrUndef(pick(t, ID_KEYS)) // accept string OR numeric ids
     if (!idVal) continue
-    const category = String(pick(t, CAT_KEYS) ?? '')
-    if (normalizeCategoryName(category) !== 'construction') continue
+    const tags = normTags(pick(t, TAGS_KEYS))
+    if (!tags?.some((tag) => normalizeCategoryName(tag) === normalizeCategoryName(filterTag))) continue
     const amountRaw = Number(pick(t, AMOUNT_KEYS) ?? 0)
     if (Number.isNaN(amountRaw)) continue
     const rawName = String(pick(t, SUB_KEYS) ?? '')
@@ -260,6 +244,8 @@ function extractHeuristic(root: unknown): RawTxn[] {
       direction: normDir(pick(t, DIR_KEYS), type),
       subCategory: type,
       typeName: rawName || undefined,
+      financeCategory: String(pick(t, CAT_KEYS) ?? '') || undefined,
+      financeSubcategory: rawName || undefined,
       importFingerprint: strOrUndef(pick(t, FP_KEYS)),
       description: strOrUndef(pick(t, DESC_KEYS)),
       tags: normTags(pick(t, TAGS_KEYS)),
@@ -268,10 +254,8 @@ function extractHeuristic(root: unknown): RawTxn[] {
   return out
 }
 
-/** Parse decrypted plaintext → the Construction transactions only. Pure.
- * Throws descriptive errors (never silent) when the file shape is unexpected or
- * the documented shape lacks a "Construction" category. */
-export function extractConstruction(plaintext: string): RawTxn[] {
+/** Parse decrypted plaintext → transactions carrying the configured tag. */
+export function extractConstruction(plaintext: string, filterTag = 'construction'): RawTxn[] {
   let root: unknown
   try {
     root = JSON.parse(plaintext)
@@ -279,13 +263,17 @@ export function extractConstruction(plaintext: string): RawTxn[] {
     throw new Error('Decrypted file is not valid JSON.')
   }
 
-  // Documented shape throws on "no Construction"; otherwise returns the rows or
-  // null (not the documented shape → try the heuristic).
-  const documented = extractDocumented(root)
+  // Return the tagged rows from documented exports; otherwise try the fallback parser.
+  const documented = extractDocumented(root, filterTag)
   if (documented) return documented
 
-  const heuristic = extractHeuristic(root)
-  if (heuristic.length > 0) return heuristic
+  const heuristic = extractHeuristic(root, filterTag)
+  if (heuristic) return heuristic
+
+  if (root && typeof root === 'object') {
+    const data = ((root as AnyObj).data as AnyObj | undefined) ?? root as AnyObj
+    if (Array.isArray(data.transactions) && Array.isArray(data.categories)) return []
+  }
 
   // Nothing matched — tell the user what the file actually looked like.
   throw new Error(unexpectedShapeMessage(root))
@@ -308,7 +296,7 @@ function unexpectedShapeMessage(root: unknown): string {
         !hasCats && !hasTxns ? 'categories and transactions' : !hasCats ? 'categories' : 'transactions'
       }. Keys under data: ${dataKeys.join(', ') || '(none)'}.`
     }
-    return 'Found categories and transactions but no Construction transactions to import.'
+    return 'Found categories and transactions but no transactions with the configured import tag.'
   }
   return `Unexpected file shape — no "data" object. Top-level keys: ${
     topKeys.join(', ') || '(none)'
@@ -316,7 +304,7 @@ function unexpectedShapeMessage(root: unknown): string {
 }
 
 export interface SyncResult {
-  totalConstruction: number
+  totalTagged: number
   added: number
   flagged: number
   updated: number
@@ -341,7 +329,7 @@ export async function syncConstruction(raw: RawTxn[]): Promise<Omit<SyncResult, 
     const ts = now()
     const existing = existingById.get(r.id)
     if (!existing) {
-      const row: SyncedTransaction = { ...r, txnType: r.direction, lastSeenAmount: r.amount, assignmentStatus: 'unassigned', firstSeenAt: ts, updatedAt: ts }
+      const row: SyncedTransaction = { ...r, source: 'financeImport', txnType: r.direction, lastSeenAmount: r.amount, assignmentStatus: 'unassigned', firstSeenAt: ts, updatedAt: ts }
       if (row.subCategory === 'OtherExpense' && r.typeName) {
         const hint = OTHER_EXPENSE_NAME_HINTS[normalizeCategoryName(r.typeName)]
         if (hint) row.otherExpenseType = hint
@@ -357,37 +345,58 @@ export async function syncConstruction(raw: RawTxn[]): Promise<Omit<SyncResult, 
       continue
     }
     const amountChanged = existing.lastSeenAmount !== r.amount
-    const row: SyncedTransaction = { ...existing, ...r, txnType: r.direction, lastSeenAmount: r.amount, updatedAt: ts }
+    const row: SyncedTransaction = { ...existing, ...r, source: 'financeImport', txnType: r.direction, lastSeenAmount: r.amount, updatedAt: ts }
     if (amountChanged && existing.assignmentStatus === 'assigned') { row.assignmentStatus = 'needsReview'; flagged += 1 }
     writes.push(row)
     updated += 1
   }
   await upsertFinanceTransactions(writes, retire)
-  return { totalConstruction: raw.length, added, flagged, updated, carried }
+  return { totalTagged: raw.length, added, flagged, updated, carried }
 }
 
 /** Resolve each raw txn's type against the persisted categoryMap, seeding new
  * auto-matches so they appear in Settings → Category Mapping. Returns the names
  * that fell through to OtherExpense (i.e. weren't recognised). */
 async function resolveTypes(raw: RawTxn[]): Promise<string[]> {
-  const names = Array.from(new Set(raw.map((r) => r.typeName).filter(Boolean) as string[]))
   const resolved = new Map<string, SubCategory>()
   const unmatched: string[] = []
-  for (const name of names) {
-    const saved = await getCategoryMap(name)
-    if (saved) {
-      resolved.set(name, saved)
-      continue
-    }
-    const auto = autoMatchSubCategory(name)
-    await setCategoryMap(name, auto) // persist so the user can correct it later
-    resolved.set(name, auto)
-    if (!(normalizeCategoryName(name) in DEFAULT_MATCH_KEYS)) unmatched.push(name)
-  }
   for (const r of raw) {
-    if (r.typeName) r.subCategory = resolved.get(r.typeName) ?? r.subCategory
+    const categoryName = r.financeCategory
+    const leafName = r.financeSubcategory ?? r.typeName
+    if (categoryName) {
+      let mapped = resolved.get(categoryName)
+      if (!mapped) {
+        mapped = await getFinanceCategoryMap(categoryName)
+        if (!mapped) {
+          const categoryGuess = autoMatchSubCategory(categoryName)
+          if (categoryGuess !== 'OtherExpense' || !leafName) {
+            mapped = categoryGuess
+            await setFinanceCategoryMap(categoryName, mapped)
+            if (categoryGuess === 'OtherExpense' && !(normalizeCategoryName(categoryName) in DEFAULT_MATCH_KEYS)) unmatched.push(categoryName)
+          }
+        }
+        if (mapped) resolved.set(categoryName, mapped)
+      }
+      if (mapped && mapped !== 'OtherExpense') {
+        r.subCategory = mapped
+        continue
+      }
+    }
+    if (leafName) {
+      let mapped = resolved.get(leafName)
+      if (!mapped) {
+        mapped = await getCategoryMap(leafName)
+        if (!mapped) {
+          mapped = autoMatchSubCategory(leafName)
+          await setCategoryMap(leafName, mapped)
+          if (!(normalizeCategoryName(leafName) in DEFAULT_MATCH_KEYS)) unmatched.push(leafName)
+        }
+        resolved.set(leafName, mapped)
+      }
+      r.subCategory = mapped
+    }
   }
-  return unmatched
+  return [...new Set(unmatched)]
 }
 
 async function resolvePlaintext(fileText: string, passphrase: string): Promise<string> {
@@ -413,7 +422,8 @@ async function resolvePlaintext(fileText: string, passphrase: string): Promise<s
 /** Full flow: decrypt (or read plain) in-memory only, extract, resolve, upsert. */
 export async function decryptAndSync(fileText: string, passphrase: string): Promise<SyncResult> {
   const plaintext = await resolvePlaintext(fileText, passphrase)
-  const raw = extractConstruction(plaintext)
+  const tag = await getFinanceImportTag()
+  const raw = extractConstruction(plaintext, tag)
   const unmatched = await resolveTypes(raw)
   const result = await syncConstruction(raw)
   return { ...result, unmatched }

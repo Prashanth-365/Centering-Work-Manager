@@ -250,6 +250,11 @@ export interface Attendance extends Partial<AuditFields> {
 export interface SyncedTransaction extends Partial<AuditFields> {
   id: string // the txn's UUID — primary key here too. NEVER slNo.
   accountId?: string
+  source?: 'financeImport' | 'inApp' // optional only for legacy snapshots; absent means finance import
+  financeCategoryId?: string
+  financeCategory?: string
+  financeSubcategoryId?: string
+  financeSubcategory?: string
   date: string
   dateTime?: number // original unix timestamp from the txn app, when available
   amount: number
@@ -287,6 +292,24 @@ export interface CategoryMap extends Partial<AuditFields> {
   accountId?: string
   sourceName: string // the sub-category name as it appears in the txn app
   type: SubCategory // what we treat it as
+  kind?: 'financeCategory' | 'legacySubcategory'
+}
+
+export interface FinanceSubcategoryValue extends Partial<AuditFields> {
+  id: string
+  accountId?: string
+  constructionCategory: SubCategory
+  value: string
+}
+
+export interface TransactionAlias extends Partial<AuditFields> {
+  id: string
+  accountId?: string
+  financeCategory: string
+  financeSubcategory: string
+  constructionCategory: SubCategory
+  targetType: 'owner' | 'worker'
+  targetId: string
 }
 
 export interface ShiftBlock {
@@ -316,6 +339,7 @@ export interface Settings {
   defaultMaxDaysPerWeek: number
   collectAlertDays: number // default 18
   weekStartsOn: number // 1 = Monday
+  financeImportTag?: string // tag selecting finance transactions; defaults to "construction"
   /** Encrypt backups with a passphrase (default true). Governs BOTH the local
    * Export file AND the Google Drive backup: when false, each is written as plain
    * JSON (with a warning). Restore/Import auto-detect encrypted vs plain. */

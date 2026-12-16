@@ -27,7 +27,7 @@ service cloud.firestore {
 	}
 
 	function isDomainCollection(collection) {
-	  return collection in ['buildings', 'molds', 'workers', 'owners', 'attendance', 'syncedTransactions', 'otherExpenseTypes', 'categoryMap'];
+	  return collection in ['buildings', 'molds', 'workers', 'owners', 'attendance', 'syncedTransactions', 'otherExpenseTypes', 'categoryMap', 'financeSubcategoryValues', 'transactionAliases'];
 	}
 
 	match /adminAccountIndex/{uid} {

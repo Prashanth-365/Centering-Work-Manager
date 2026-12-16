@@ -1,18 +1,18 @@
-import { where } from 'firebase/firestore'
+import { where, type DocumentSnapshot } from 'firebase/firestore'
 import { uuid } from './ids'
 import { todayISO } from './dates'
 import { withWage } from './compute/wage'
 import { billTotals } from './compute/bill'
-import type { Attendance, Building, CategoryMap, Mold, OtherExpenseType, Owner, Settings, SubCategory, SyncedTransaction, Worker, FoodEntry as FoodHistEntry } from './types'
+import type { Attendance, Building, CategoryMap, FinanceSubcategoryValue, Mold, OtherExpenseType, Owner, Settings, SubCategory, SyncedTransaction, TransactionAlias, Worker, FoodEntry as FoodHistEntry } from './types'
 import { DEFAULTS, DEFAULT_SHIFT_BLOCKS, normalizeCategoryName } from './constants'
-import { listDomain, saveSettings, softDeleteDomain, softDeleteAttendanceWithBlocks, writeAttendanceWithBlocks, writeDomain, writeDomainBatch, getDomain, getAccountSettings } from './firestoreData'
+import { listDomain, listDomainPage, saveSettings, softDeleteDomain, softDeleteAttendanceWithBlocks, writeAttendanceWithBlocks, writeDomain, writeDomainBatch, getDomain, getAccountSettings } from './firestoreData'
 import type { DomainCollection } from './firestoreTypes'
 
 const currentSettings = async (): Promise<Settings> => (await getAccountSettings<Settings>()) ?? {
   id: 'app', shiftBlocks: DEFAULT_SHIFT_BLOCKS, defaultFoodBreakfast: DEFAULTS.foodBreakfast, defaultFoodLunch: DEFAULTS.foodLunch,
   defaultFoodPerDay: DEFAULTS.foodPerDay, defaultFoodPerWeek: DEFAULTS.foodPerWeek,
   defaultMaxDaysPerWeek: DEFAULTS.maxDaysPerWeek, collectAlertDays: DEFAULTS.collectAlertDays,
-  weekStartsOn: DEFAULTS.weekStartsOn, appLock: { enabled: false }, updatedAt: Date.now(),
+  weekStartsOn: DEFAULTS.weekStartsOn, financeImportTag: 'construction', appLock: { enabled: false }, updatedAt: Date.now(),
 }
 const create = (name: DomainCollection, id: string, value: object) => writeDomain(name, id, value, { create: true })
 const update = (name: DomainCollection, id: string, value: object) => writeDomain(name, id, value)
@@ -66,13 +66,24 @@ export async function updateAttendance(id:string,patch:Partial<Attendance>):Prom
 export async function deleteAttendance(id:string):Promise<void>{const a=await read<Attendance>('attendance',id);if(a)await softDeleteAttendanceWithBlocks(id,a.workerId,a.date,a.blocks)}
 export async function createOtherExpenseType(name:string):Promise<string>{const normalized=name.trim().toLowerCase(),existing=(await activeRows<OtherExpenseType>('otherExpenseTypes')).find(t=>t.name.toLowerCase()===normalized);if(existing)return existing.id;const id=uuid();await create('otherExpenseTypes',id,{id,name:name.trim()});return id}
 export async function removeOtherExpenseType(id:string):Promise<void>{await softDeleteDomain('otherExpenseTypes',id)}
-export async function setCategoryMap(sourceName:string,type:SubCategory):Promise<void>{const norm=normalizeCategoryName(sourceName),items=await activeRows<CategoryMap>('categoryMap'),existing=items.find(c=>normalizeCategoryName(c.sourceName)===norm);if(existing)await update('categoryMap',existing.id,{type,sourceName});else{const id=uuid();await create('categoryMap',id,{id,sourceName,type})}}
-export async function getCategoryMap(sourceName:string):Promise<SubCategory|undefined>{const norm=normalizeCategoryName(sourceName);return (await activeRows<CategoryMap>('categoryMap')).find(c=>normalizeCategoryName(c.sourceName)===norm)?.type}
+export async function setCategoryMap(sourceName:string,type:SubCategory):Promise<void>{const norm=normalizeCategoryName(sourceName),items=await activeRows<CategoryMap>('categoryMap'),existing=items.find(c=>c.kind!=='financeCategory'&&normalizeCategoryName(c.sourceName)===norm);if(existing)await update('categoryMap',existing.id,{type,sourceName});else{const id=uuid();await create('categoryMap',id,{id,sourceName,type,kind:'legacySubcategory'})}}
+export async function setFinanceCategoryMap(sourceName:string,type:SubCategory):Promise<void>{const norm=normalizeCategoryName(sourceName),items=await activeRows<CategoryMap>('categoryMap'),existing=items.find(c=>c.kind==='financeCategory'&&normalizeCategoryName(c.sourceName)===norm);if(existing)await update('categoryMap',existing.id,{type,sourceName,kind:'financeCategory'});else{const id=uuid();await create('categoryMap',id,{id,sourceName,type,kind:'financeCategory'})}}
+export async function getCategoryMap(sourceName:string):Promise<SubCategory|undefined>{const norm=normalizeCategoryName(sourceName);return (await activeRows<CategoryMap>('categoryMap')).find(c=>c.kind!=='financeCategory'&&normalizeCategoryName(c.sourceName)===norm)?.type}
+export async function getFinanceCategoryMap(sourceName:string):Promise<SubCategory|undefined>{const norm=normalizeCategoryName(sourceName);return (await activeRows<CategoryMap>('categoryMap')).find(c=>c.kind==='financeCategory'&&normalizeCategoryName(c.sourceName)===norm)?.type}
+export async function setFinanceSubcategoryValue(constructionCategory:SubCategory,value:string):Promise<void>{const normalized=normalizeCategoryName(value),items=await activeRows<FinanceSubcategoryValue>('financeSubcategoryValues'),existing=items.find(x=>x.constructionCategory===constructionCategory&&normalizeCategoryName(x.value)===normalized);if(!value.trim())return;if(!existing){const id=uuid();await create('financeSubcategoryValues',id,{id,constructionCategory,value:value.trim()})}}
+export async function removeFinanceSubcategoryValue(id:string):Promise<void>{await softDeleteDomain('financeSubcategoryValues',id)}
+export async function setTransactionAlias(alias:Omit<TransactionAlias,'id'|'accountId'>):Promise<void>{const items=await activeRows<TransactionAlias>('transactionAliases'),existing=items.find(x=>x.financeCategory===alias.financeCategory&&x.financeSubcategory===alias.financeSubcategory&&x.constructionCategory===alias.constructionCategory&&x.targetType===alias.targetType&&x.targetId===alias.targetId);if(existing)await update('transactionAliases',existing.id,alias);else{const id=uuid();await create('transactionAliases',id,{...alias,id})}}
+export async function removeTransactionAlias(id:string):Promise<void>{await softDeleteDomain('transactionAliases',id)}
+export async function deleteFinanceTransaction(id:string):Promise<void>{await softDeleteDomain('syncedTransactions',id)}
+export async function setFinanceImportTag(tag:string):Promise<void>{await updateSettings({financeImportTag:tag.trim()||'construction'})}
+export async function getFinanceImportTag():Promise<string>{return (await currentSettings()).financeImportTag?.trim()||'construction'}
 export async function assignTransaction(id:string,patch:Partial<SyncedTransaction>):Promise<void>{await update('syncedTransactions',id,{...patch,assignmentStatus:'assigned'})}
+export async function autoAssignFinanceTransactions(rows:{id:string;patch:Partial<SyncedTransaction>}[]):Promise<number>{for(let offset=0;offset<rows.length;offset+=400){const chunk=rows.slice(offset,offset+400);await writeDomainBatch([],chunk.map(row=>({collection:'syncedTransactions' as const,id:row.id,data:{...row.patch,assignmentStatus:'assigned'}})))}return rows.length}
 export async function unassignTransaction(id:string):Promise<void>{await update('syncedTransactions',id,{assignmentStatus:'unassigned',buildingId:null,moldId:null,workerId:null,materialDescription:null,otherExpenseType:null})}
 export async function updateSettings(patch:Partial<Settings>):Promise<void>{const current=await currentSettings();await saveSettings({...current,...patch,updatedAt:Date.now()})}
 
 export async function getFinanceTransactions():Promise<SyncedTransaction[]>{return listDomain<SyncedTransaction>('syncedTransactions')}
+export async function getAssignedFinancePage(pageSize:number,cursor?:DocumentSnapshot,constraints:import('firebase/firestore').QueryConstraint[]=[]){return listDomainPage<SyncedTransaction>('syncedTransactions',[where('assignmentStatus','==','assigned'),...constraints],pageSize,'date',cursor)}
 export async function upsertFinanceTransactions(rows: SyncedTransaction[], retiredIds: string[] = []): Promise<void> {
   const existingIds = new Set((await getFinanceTransactions()).map((row) => row.id))
   const creates = rows.filter((row) => !existingIds.has(row.id)).map((row) => ({ collection: 'syncedTransactions' as const, id: row.id, data: row }))

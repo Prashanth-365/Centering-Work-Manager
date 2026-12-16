@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { after, before, describe, it } from 'node:test'
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing'
-import { collection, doc, getDoc, getDocs, setDoc } from 'firebase/firestore'
+import { collection, doc, getDoc, getDocs, serverTimestamp, setDoc } from 'firebase/firestore'
 
 const projectId = 'cwm-rules-test'
 let testEnv
@@ -56,6 +56,9 @@ describe('Firestore tenant and role boundaries', () => {
     await assertSucceeds(getDoc(doc(db, 'accounts/acct-a/buildings/building-a')))
     await assertFails(getDoc(doc(db, 'accounts/acct-b')))
     await assertFails(getDoc(doc(db, 'accounts/acct-b/buildings/building-b')))
+    await assertSucceeds(setDoc(doc(db, 'accounts/acct-a/financeSubcategoryValues/value-1'), { accountId: 'acct-a', createdBy: 'admin-a', updatedBy: 'admin-a', createdAt: serverTimestamp(), updatedAt: serverTimestamp(), deletedAt: null, constructionCategory: 'Material', value: 'Plywood' }))
+    await assertSucceeds(setDoc(doc(db, 'accounts/acct-a/transactionAliases/alias-1'), { accountId: 'acct-a', createdBy: 'admin-a', updatedBy: 'admin-a', createdAt: serverTimestamp(), updatedAt: serverTimestamp(), deletedAt: null, financeCategory: 'Owner Receipts', financeSubcategory: 'Subba Reddy', constructionCategory: 'OwnerReceipt', targetType: 'owner', targetId: 'owner-1' }))
+    await assertFails(setDoc(doc(db, 'accounts/acct-b/transactionAliases/alias-cross-tenant'), { accountId: 'acct-b' }))
   })
 
   it('allows a member to read their membership but denies raw tenant records', async () => {

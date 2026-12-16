@@ -25,8 +25,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { updateSettings, createOtherExpenseType, removeOtherExpenseType } from '@/lib/repo'
-import { useOtherExpenseTypes, useSettings } from '@/lib/hooks'
+import { updateSettings, createOtherExpenseType, removeOtherExpenseType, removeFinanceSubcategoryValue, removeTransactionAlias } from '@/lib/repo'
+import { useFinanceSubcategoryValues, useOtherExpenseTypes, useSettings, useTransactionAliases } from '@/lib/hooks'
 import { derivePinHash } from '@/lib/crypto'
 import { enrollBiometric, isBiometricAvailable } from '@/lib/biometric'
 import {
@@ -45,6 +45,8 @@ import type { AppLockConfig, Settings as SettingsType, ShiftBlock } from '@/lib/
 export function Settings() {
   const settingsRow = useSettings()
   const otherTypes = useOtherExpenseTypes()
+  const financeValues = useFinanceSubcategoryValues()
+  const transactionAliases = useTransactionAliases()
 
   const [shiftBlocks, setShiftBlocks] = React.useState<ShiftBlock[]>([])
   const [breakfast, setBreakfast] = React.useState('')
@@ -56,6 +58,7 @@ export function Settings() {
   const [weekStartsOn, setWeekStartsOn] = React.useState(1)
   const [saved, setSaved] = React.useState(false)
   const [newType, setNewType] = React.useState('')
+  const [financeImportTag, setFinanceImportTag] = React.useState('construction')
   const loaded = React.useRef(false)
 
   React.useEffect(() => {
@@ -69,6 +72,7 @@ export function Settings() {
       setMaxDays(String(settingsRow.defaultMaxDaysPerWeek))
       setThreshold(String(settingsRow.collectAlertDays))
       setWeekStartsOn(settingsRow.weekStartsOn)
+      setFinanceImportTag(settingsRow.financeImportTag ?? 'construction')
     }
   }, [settingsRow])
 
@@ -82,6 +86,7 @@ export function Settings() {
       defaultMaxDaysPerWeek: Number(maxDays) || 10,
       collectAlertDays: Number(threshold) || 18,
       weekStartsOn,
+      financeImportTag: financeImportTag.trim() || 'construction',
     })
     setSaved(true)
     setTimeout(() => setSaved(false), 1800)
@@ -107,6 +112,12 @@ export function Settings() {
         <AttendanceSubmissions />
         <UsersAccess />
         <ServiceAvailability />
+        <Section icon={Tags} title="Finance import" hint="Tag used to select transactions from imported files">
+          <Field label="Import tag">
+            <Input value={financeImportTag} onChange={(event) => setFinanceImportTag(event.target.value)} placeholder="construction" />
+          </Field>
+          <p className="text-xs text-muted-foreground">Import includes transactions whose tags contain this value, case-insensitively. Save settings to apply changes.</p>
+        </Section>
         {/* Appearance — light / dark theme (applies instantly) */}
         <Section
           icon={(settingsRow.theme ?? 'dark') === 'dark' ? Moon : Sun}
@@ -248,6 +259,13 @@ export function Settings() {
         {/* Category mapping (txn sub-category name → our type) */}
         <Section icon={Tags} title="Category mapping" hint="How synced sub-categories map to our types">
           <CategoryMapping />
+        </Section>
+
+        <Section icon={Tags} title="Finance name matches" hint="Confirmed source subcategories and saved owner/worker aliases">
+          {financeValues.length === 0 && transactionAliases.length === 0 ? <p className="text-sm text-muted-foreground">Confirmed names and aliases will appear here after reviewing imported transactions.</p> : <div className="space-y-2">
+            {financeValues.map((value) => <div key={value.id} className="flex items-center gap-2 text-sm"><span className="flex-1 truncate">{value.constructionCategory} · {value.value}</span><Button variant="ghost" size="icon" onClick={() => void removeFinanceSubcategoryValue(value.id)} aria-label="Remove confirmed value"><X /></Button></div>)}
+            {transactionAliases.map((alias) => <div key={alias.id} className="flex items-center gap-2 text-sm"><span className="flex-1 truncate">{alias.financeCategory} · {alias.financeSubcategory} → {alias.targetType}</span><Button variant="ghost" size="icon" onClick={() => void removeTransactionAlias(alias.id)} aria-label="Remove alias"><X /></Button></div>)}
+          </div>}
         </Section>
 
         <AppLockSection lock={settingsRow.appLock} />

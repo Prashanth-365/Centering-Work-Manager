@@ -97,9 +97,6 @@ export const SEED_OTHER_EXPENSE_TYPES = ['FinanceCost', 'Theft']
 
 // --- Transaction sync: category-name → our SubCategory auto-matching (§8) ----
 
-/** The top-level transaction-app category we read from. */
-export const CONSTRUCTION_CATEGORY_NAME = 'Construction'
-
 /** Normalize a category/sub-category name for matching: lowercase, strip all
  * non-alphanumerics, and drop a trailing plural 's' (so "Owner Receipts",
  * "owner_receipt" and "OwnerReceipt" all collapse to the same key). */
@@ -136,7 +133,7 @@ export const OTHER_EXPENSE_NAME_HINTS: Record<string, string> = {
   theft: 'Theft',
 }
 
-/** Auto-match a raw sub-category name to our type; OtherExpense when unknown. */
+/** Auto-match a raw Finance category or subcategory name; OtherExpense when unknown. */
 export function autoMatchSubCategory(name: string): SubCategory {
   return DEFAULT_CATEGORY_MATCHES[normalizeCategoryName(name)] ?? 'OtherExpense'
 }

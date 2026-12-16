@@ -7,8 +7,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { decryptAndSync, type SyncResult } from '@/lib/sync'
 import { cn } from '@/lib/utils'
+import { useSettings } from '@/lib/hooks'
 
 export function SyncScreen() {
+  const settings = useSettings()
   const [file, setFile] = React.useState<File>()
   const [pass, setPass] = React.useState('')
   const [busy, setBusy] = React.useState(false)
@@ -48,7 +50,7 @@ export function SyncScreen() {
             Pick your transaction app’s backup. If it’s encrypted, enter the passphrase (leave blank
             for plain JSON). It’s read
             <span className="font-medium text-foreground"> on this device only</span>; just the
-            <span className="font-medium text-foreground"> Construction</span> transactions are saved here.
+            <span className="font-medium text-foreground"> {settings.financeImportTag ?? 'construction'}</span>-tagged transactions are saved here.
           </p>
         </div>
 
@@ -127,8 +129,8 @@ export function SyncScreen() {
                 <p className="text-xs text-muted-foreground">carried</p>
               </div>
               <div>
-                <p className="tabular text-2xl font-bold">{result.totalConstruction}</p>
-                <p className="text-xs text-muted-foreground">total</p>
+                <p className="tabular text-2xl font-bold">{result.totalTagged}</p>
+                <p className="text-xs text-muted-foreground">tagged total</p>
               </div>
             </div>
             {result.unmatched.length > 0 && (

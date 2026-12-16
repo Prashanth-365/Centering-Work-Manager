@@ -4,14 +4,19 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
+  documentId,
   onSnapshot,
   query,
+  orderBy,
+  startAfter,
   setDoc,
   serverTimestamp,
   updateDoc,
   where,
   writeBatch,
   type DocumentData,
+  type DocumentSnapshot,
   type QueryConstraint,
   type Unsubscribe,
 } from 'firebase/firestore'
@@ -22,6 +27,11 @@ import type { DomainCollection } from './firestoreTypes'
 function store() {
   if (!firestore) throw new Error('Firebase is not configured. Set the required VITE_FIREBASE_* values.')
   return firestore
+}
+export async function listDomainPage<T>(name: DomainCollection, constraints: QueryConstraint[], pageSize: number, orderField = 'date', cursor?: DocumentSnapshot): Promise<{ rows: T[]; cursor?: DocumentSnapshot; hasMore: boolean }> {
+  const snap = await getDocs(accountQuery(name, [...constraints, orderBy(orderField, 'desc'), orderBy(documentId()), ...(cursor ? [startAfter(cursor)] : []), limit(pageSize + 1)]))
+  const docs = snap.docs.slice(0, pageSize)
+  return { rows: docs.map((d) => fromSnapshot<T>(d.id, d.data())), cursor: docs.at(-1), hasMore: snap.docs.length > pageSize }
 }
 export async function deleteDomainRecord(name: DomainCollection, id: string): Promise<void> {
   await updateDoc(accountDocument(name, id), { deletedAt: serverTimestamp(), deletedBy: getActiveUid(), updatedAt: serverTimestamp(), updatedBy: getActiveUid() })

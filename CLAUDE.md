@@ -218,12 +218,13 @@ Status and dates stay in sync **both directions** and auto-advance as real dates
 ## Transaction integration convention
 
 - The txn app exports `{ data: { categories:[{id,name,parentID}], transactions:[{id, dateTime,
-  categoryId, subCategoryId, amount, txnType, importFingerprint, …}] } }`. Top-level category
-  `name === "Construction"` (`parentID == null`) is the root; its children are the sub-categories.
-- **Sync** (`sync.ts`): `extractConstruction()` parses that shape (with a heuristic fallback for
-  older/unknown exports), resolves each sub-category **name → our type** via the `categoryMap`
-  (auto-matched + persisted on first sight; correct any in **Settings → Category mapping**), and
-  **upserts by `id` (UUID), NEVER `slNo`**. New `id` → `unassigned`. Existing `id` whose
+  categoryId, subCategoryId, amount, txnType, importFingerprint, tags, …}] } }`. Category IDs are
+  export-local: resolve each transaction's IDs through that file's own categories table and persist
+  the IDs/names as provenance only. Never assume a fixed ID or category name.
+- **Sync** (`sync.ts`): `extractConstruction()` retains its public legacy name but filters by the
+  account-configured import tag (default `construction`, case-insensitive), resolves category and
+  subcategory names via the export table, and maps names through `categoryMap` (correct any in
+  **Settings → Category mapping**). It **upserts by `id` (UUID), NEVER `slNo`**. New `id` → `unassigned`. Existing `id` whose
   `amount !== lastSeenAmount` → **`needsReview`** (keeps the prior assignment). `importFingerprint`
   is a secondary identity signal: if an assigned txn's `id` disappears and a new txn shares its
   fingerprint, the **assignment carries across**. The passphrase is **optional** — a plain-JSON
@@ -231,6 +232,9 @@ Status and dates stay in sync **both directions** and auto-advance as real dates
 - **Review queue** = `unassigned` + `needsReview`. Assignment fields are chosen **by subCategory**
   (`SUBCATEGORY_FIELDS`): OwnerReceipt→building(+mold); Wage/Advance/Food/Transport/Rent→worker;
   Material→free-text; OtherExpense→type (add-new). All entity pickers are autocomplete `Combobox`es.
+- Exact name and saved owner/worker alias matches can be auto-assigned only when unique and valid;
+  ambiguous matches remain in review. OwnerReceipt auto-assign additionally requires one eligible
+  active building with exactly one floor. Assigned history uses account-scoped cursor pagination.
 - **Assigned tab filters** (`screens/payments/Payments.tsx`): a **date-range** filter + a **multi-select
   category** filter — the 7 base sub-categories plus one chip per OtherExpense type (FinanceCost, Theft, …)
   plus a catch-all **Other** (uncategorised OtherExpense). Category keys (`Transport`, `other:FinanceCost`,
