@@ -7,6 +7,7 @@ import { EmptyState } from '@/components/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { AssignPopup } from './AssignPopup'
 import {
@@ -32,6 +33,7 @@ import { money } from '@/lib/format'
 import { confirmedTransactions } from '@/lib/settlement'
 import type { OtherExpenseType, SubCategory, SyncedTransaction } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { PaymentTransactionDialog } from '@/components/PaymentTransactionDialog'
 
 /** Compact row in the review queue list. */
 function ReviewRow({
@@ -160,11 +162,12 @@ export function Payments() {
   const [autoAssigning, setAutoAssigning] = React.useState(false)
   const [from, setFrom] = React.useState(params.get('from') ?? '')
   const [to, setTo] = React.useState(params.get('to') ?? '')
+  const [pageSize, setPageSize] = React.useState(30)
   const pageFilters = React.useMemo(() => [
     ...(from ? [where('date', '>=', from)] : []),
     ...(to ? [where('date', '<=', to)] : []),
   ], [from, to])
-  const assignedPage = useAssignedTransactionsPage(30, pageFilters, `${from}|${to}`)
+  const assignedPage = useAssignedTransactionsPage(pageSize, pageFilters, `${from}|${to}`)
   const { rows: assignedRows, hasMore: hasMoreAssigned, loading: assignedLoading, loadMore: loadMoreAssigned, refresh: refreshAssigned } = assignedPage
   const assigned = React.useMemo(() => confirmedTransactions(assignedRows), [assignedRows])
 
@@ -174,14 +177,15 @@ export function Payments() {
   const moldsById = React.useMemo(() => byId(molds), [molds])
 
   // Deep-link state (Dashboard overhead → assigned tab, filtered by category + period).
-  const [tab, setTab] = React.useState(() => (params.get('tab') === 'assigned' ? 'assigned' : 'review'))
+  const [tab, setTab] = React.useState(() => (params.get('tab') === 'assigned' || params.get('tab') === 'completed' ? 'completed' : 'review'))
   const [popupIdx, setPopupIdx] = React.useState<number | null>(null)
-  const [selectedAssigned, setSelectedAssigned] = React.useState<SyncedTransaction | null>(null)
+  const [detailAssigned, setDetailAssigned] = React.useState<SyncedTransaction | null>(null)
   const [selectedDuplicate, setSelectedDuplicate] = React.useState<SyncedTransaction | null>(null)
   const [duplicateBusy, setDuplicateBusy] = React.useState(false)
   const [selected, setSelected] = React.useState<Set<string>>(
     () => new Set((params.get('cat') ?? '').split(',').filter(Boolean)),
   )
+  const reviewCount = queue.length + pendingPayments.length + duplicatePayments.length
   const sortedQueue = React.useMemo(
     () => [...queue].sort((a, b) => {
       if (a.assignmentStatus !== b.assignmentStatus) return a.assignmentStatus === 'needsReview' ? -1 : 1
@@ -223,7 +227,7 @@ export function Payments() {
 
   // Re-apply when the URL params change (e.g. navigating in again from the dashboard).
   React.useEffect(() => {
-    if (params.get('tab') === 'assigned') setTab('assigned')
+    if (params.get('tab') === 'assigned' || params.get('tab') === 'completed') setTab('completed')
     const cat = params.get('cat')
     if (cat != null) setSelected(new Set(cat.split(',').filter(Boolean)))
     if (params.get('from') != null) setFrom(params.get('from') ?? '')
@@ -286,7 +290,7 @@ export function Payments() {
     <>
       <PageHeader
         title="Payments"
-        subtitle={queue.length > 0 ? `${queue.length} to review` : 'All assigned'}
+        subtitle={reviewCount > 0 ? `${reviewCount} to review` : 'Completed payments'}
         actions={
           <div className="flex gap-2">
             <Button asChild size="sm" variant="secondary">
@@ -301,22 +305,21 @@ export function Payments() {
       />
       <div className="p-4">
         <Tabs value={tab} onValueChange={setTab}>
-          <TabsList className="w-full">
+          <TabsList className="grid w-full grid-cols-2">
             <TabsTrigger value="review">
               Review
-              {queue.length > 0 && (
+              {reviewCount > 0 && (
                 <span className="ml-1 rounded-full bg-destructive px-1.5 text-[10px] font-bold text-destructive-foreground">
-                  {queue.length}
+                  {reviewCount}
                 </span>
               )}
             </TabsTrigger>
-            <TabsTrigger value="assigned">Assigned ({assigned.length})</TabsTrigger>
-            <TabsTrigger value="pending">Pending ({pendingPayments.length + duplicatePayments.length})</TabsTrigger>
+            <TabsTrigger value="completed">Completed ({assigned.length})</TabsTrigger>
           </TabsList>
 
           <TabsContent value="review" className="space-y-2.5">
             {safeAssignments.length > 0 && <Button variant="secondary" className="w-full" disabled={autoAssigning} onClick={autoAssignSafeMatches}><WandSparkles />Auto-assign {safeAssignments.length} safe match{safeAssignments.length === 1 ? '' : 'es'}</Button>}
-            {sortedQueue.length === 0 ? (
+            {sortedQueue.length === 0 && pendingPayments.length === 0 && duplicatePayments.length === 0 ? (
               <EmptyState
                 icon={CheckCircle2}
                 title="Nothing to review"
@@ -332,7 +335,9 @@ export function Payments() {
               />
             ) : (
               <>
-                {sortedQueue.map((t, i) => (
+                {pendingPayments.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Awaiting confirmation ({pendingPayments.length})</h3>{pendingPayments.map((txn) => <div key={txn.id} className="flex items-center justify-between gap-2 rounded-lg border p-3"><div><p className="text-sm font-medium">{txn.subCategory} · {txn.payeeName ?? txn.workerId ?? 'Payment'}</p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · {money(txn.amount)} · awaiting confirmation</p></div><Button size="sm" onClick={() => void updateSettlementStatus(txn.id, 'confirmed').then(() => { refreshAssigned(); toast.success('Payment confirmed.') }).catch((error) => toast.error(error instanceof Error ? error.message : 'Could not confirm payment.'))}>Confirm</Button></div>)}</section>}
+                {duplicatePayments.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Duplicates / ambiguous imports ({duplicatePayments.length})</h3>{duplicatePayments.map((txn) => <button key={txn.id} type="button" className="w-full rounded-lg border p-3 text-left" onClick={() => setSelectedDuplicate(txn)}><p className="text-sm font-medium">{txn.subCategory} · {money(txn.amount)}</p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · {txn.reconciliationCandidateIds?.length ? 'Choose the matching payment' : 'Possible duplicate — resolve manually'}</p></button>)}</section>}
+                {sortedQueue.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Imported transactions to assign ({sortedQueue.length})</h3>{sortedQueue.map((t, i) => (
                   <ReviewRow
                     key={t.id}
                     txn={t}
@@ -342,7 +347,7 @@ export function Payments() {
                     moldsById={moldsById}
                     onClick={() => setPopupIdx(i)}
                   />
-                ))}
+                ))}</section>}
                 {popupIdx !== null && (
                   <AssignPopup
                     txn={sortedQueue[popupIdx]}
@@ -371,16 +376,8 @@ export function Payments() {
             )}
           </TabsContent>
 
-          <TabsContent value="pending" className="space-y-3">
+          <TabsContent value="completed" className="space-y-3">
             <Button className="w-full" variant="outline" disabled={reconciling} onClick={() => void runReconciliation()}>{reconciling ? 'Reconciling…' : 'Reconcile imported transactions'}</Button>
-            <h3 className="text-sm font-semibold">Awaiting confirmation ({pendingPayments.length})</h3>
-            {pendingPayments.map((txn) => <div key={txn.id} className="flex items-center justify-between gap-2 rounded-lg border p-3"><div><p className="text-sm font-medium">{txn.subCategory} · {txn.payeeName ?? txn.workerId ?? 'Payment'}</p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · {money(txn.amount)} · awaiting confirmation</p></div><Button size="sm" onClick={() => void updateSettlementStatus(txn.id, 'confirmed').then(() => toast.success('Payment confirmed.')).catch((error) => toast.error(error instanceof Error ? error.message : 'Could not confirm payment.'))}>Confirm</Button></div>)}
-            <h3 className="pt-2 text-sm font-semibold">Possible duplicates / ambiguous ({duplicatePayments.length})</h3>
-            {duplicatePayments.map((txn) => <button key={txn.id} type="button" className="w-full rounded-lg border p-3 text-left" onClick={() => setSelectedDuplicate(txn)}><p className="text-sm font-medium">{txn.subCategory} · {money(txn.amount)}</p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · {txn.reconciliationCandidateIds?.length ? 'Choose the matching payment' : 'Possible duplicate — resolve manually'}</p></button>)}
-            {!pendingPayments.length && !duplicatePayments.length && <p className="text-sm text-muted-foreground">No pending payments or duplicates.</p>}
-          </TabsContent>
-
-          <TabsContent value="assigned" className="space-y-3">
             {assigned.length === 0 && !hasMoreAssigned && !assignedLoading ? (
               <EmptyState icon={Inbox} title="No assigned payments yet" />
             ) : (
@@ -401,7 +398,7 @@ export function Payments() {
                     </Button>
                   )}
                 </div>
-                <p className="text-xs text-muted-foreground">Showing {assigned.length}{hasMoreAssigned ? '+' : ''} assigned transactions in this date range.</p>
+                <div className="flex items-center justify-between gap-3"><p className="text-xs text-muted-foreground">Showing {assigned.length}{hasMoreAssigned ? '+' : ''} completed transactions in this date range.</p><label className="flex items-center gap-2 text-xs text-muted-foreground">Page size<Select value={String(pageSize)} onValueChange={(value) => setPageSize(Number(value))}><SelectTrigger className="h-9 w-20"><SelectValue /></SelectTrigger><SelectContent>{[10, 30, 50, 100].map((size) => <SelectItem key={size} value={String(size)}>{size}</SelectItem>)}</SelectContent></Select></label></div>
                 {assigned.length === 0 && assignedLoading && <p className="py-4 text-center text-sm text-muted-foreground">Loading assigned transactions…</p>}
 
                 {/* Category multi-select */}
@@ -451,7 +448,7 @@ export function Payments() {
                     {filteredAssigned.map((t) => (
                       <div key={t.id} className="flex items-center gap-2 px-3.5 py-2.5">
                         <div className="min-w-0 flex-1">
-                          <button type="button" className="flex flex-wrap items-center gap-1.5 text-left" onClick={() => setSelectedAssigned(t)}>
+                          <button type="button" className="flex flex-wrap items-center gap-1.5 text-left" onClick={() => setDetailAssigned(t)}>
                             <Badge variant={t.direction === 'credit' ? 'success' : 'muted'}>{t.subCategory}</Badge>
                             {t.settlementMode && <Badge variant="outline">{t.settlementMode}</Badge>}
                             {t.status === 'duplicate' && <Badge variant="warning">duplicate</Badge>}
@@ -477,7 +474,7 @@ export function Payments() {
             )}
           </TabsContent>
         </Tabs>
-        {selectedAssigned && <AssignPopup txn={selectedAssigned} index={0} total={1} buildings={buildings} owners={owners} workers={workers} molds={molds} otherTypes={otherTypes} aliases={aliases} onClose={() => { setSelectedAssigned(null); refreshAssigned() }} onDelete={() => { setSelectedAssigned(null); refreshAssigned() }} onNext={() => { setSelectedAssigned(null); refreshAssigned() }} />}
+        <PaymentTransactionDialog transaction={detailAssigned} location={detailAssigned ? targetLabel(detailAssigned) : ''} onClose={() => setDetailAssigned(null)} />
         {selectedDuplicate && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"><div className="w-full max-w-md space-y-3 rounded-xl bg-card p-4"><h2 className="font-semibold">Resolve possible duplicate</h2><p className="text-sm text-muted-foreground">{selectedDuplicate.subCategory} · {money(selectedDuplicate.amount)} · {formatDate(selectedDuplicate.date)}</p>{(selectedDuplicate.reconciliationCandidateIds ?? []).map((id) => { const candidate = allTransactions.find((row) => row.id === id); if (!candidate) return null; return <Button key={id} disabled={duplicateBusy} className="w-full" variant="outline" onClick={() => void resolveDuplicate(() => candidate.status === 'confirmed' ? markFinanceDuplicateResolved(selectedDuplicate.id, id, 'duplicate') : resolveAmbiguousFinanceDuplicate(selectedDuplicate.id, id), candidate.status === 'confirmed' ? 'Confirmed as a duplicate.' : 'Provisional payment merged.')}>{candidate.status === 'confirmed' ? 'Confirm duplicate of' : 'Match provisional payment'} {candidate.payeeName ?? candidate.workerId ?? candidate.id} · {money(candidate.amount)}</Button> })}{selectedDuplicate.originatedInApp && <Button disabled={duplicateBusy} className="w-full" variant="outline" onClick={() => void resolveDuplicate(() => markFinanceDuplicateResolved(selectedDuplicate.id, selectedDuplicate.originatedInApp!, 'duplicate'), 'Confirmed as a duplicate.')}>Confirm as duplicate of {allTransactions.find((row) => row.id === selectedDuplicate.originatedInApp)?.payeeName ?? 'in-app payment'}</Button>}<Button disabled={duplicateBusy} className="w-full" variant="secondary" onClick={() => void resolveDuplicate(() => markFinanceDuplicateResolved(selectedDuplicate.id, selectedDuplicate.originatedInApp ?? '', 'separate'), 'Marked as separate; it is now in the review queue.')}>Mark as separate payment</Button><Button className="w-full" variant="ghost" onClick={() => setSelectedDuplicate(null)}>Close</Button></div></div>}
       </div>
     </>

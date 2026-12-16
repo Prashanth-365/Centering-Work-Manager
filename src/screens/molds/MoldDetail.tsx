@@ -13,6 +13,7 @@ import {
   useMold,
   useOwner,
   useTransactionsForBuilding,
+  useCollectionState,
   useWorkers,
 } from '@/lib/hooks'
 import { updateMold, deleteMold } from '@/lib/repo'
@@ -22,6 +23,9 @@ import { byId, buildingName, moldOutstanding } from '@/lib/select'
 import { formatDate, todayISO } from '@/lib/dates'
 import { days, money } from '@/lib/format'
 import type { MoldWorkStatus } from '@/lib/types'
+import { PaymentReceiptList } from '@/components/PaymentReceiptList'
+import type { SyncedTransaction } from '@/lib/types'
+import { where } from 'firebase/firestore'
 
 export function MoldDetail() {
   const { id } = useParams()
@@ -29,6 +33,7 @@ export function MoldDetail() {
   const building = useBuilding(mold?.buildingId)
   const owner = useOwner(building?.ownerId)
   const txns = useTransactionsForBuilding(mold?.buildingId)
+  const { rows: receiptTransactions, loaded: receiptsLoaded } = useCollectionState<SyncedTransaction>('syncedTransactions', mold?.buildingId ? [where('buildingId', '==', mold.buildingId)] : [where('buildingId', '==', '__none__')])
   const attendanceAll = useAttendanceForBuilding(mold?.buildingId)
   const workers = useWorkers()
   const workersById = React.useMemo(() => byId(workers), [workers])
@@ -72,6 +77,11 @@ export function MoldDetail() {
                 <FileText className="size-5" />
               </Link>
             </Button>
+
+        <section className="space-y-2">
+          <h2 className="px-1 text-sm font-semibold text-muted-foreground">Owner receipts on this floor</h2>
+          <PaymentReceiptList transactions={receiptTransactions.filter((transaction) => transaction.moldId === mold.id)} locationFor={() => `${buildingName(building, byId(owner ? [owner] : []))} · ${mold.floorName}`} loaded={receiptsLoaded} />
+        </section>
             <Button asChild variant="ghost" size="icon">
               <Link to={`/molds/${mold.id}/edit`} aria-label="Edit">
                 <Pencil className="size-5" />

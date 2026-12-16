@@ -6,6 +6,9 @@ const config: CapacitorConfig = {
   appName: 'Centering Manager',
   webDir: 'dist',
   plugins: {
+    SplashScreen: {
+      launchAutoHide: false,
+    },
     FirebaseAuthentication: {
       skipNativeAuth: false,
       providers: ['google.com', 'phone'],

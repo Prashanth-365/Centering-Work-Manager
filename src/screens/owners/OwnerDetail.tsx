@@ -9,10 +9,12 @@ import { EmptyState } from '@/components/EmptyState'
 import { Button } from '@/components/ui/button'
 import { DeleteButton } from '@/components/DeleteButton'
 import { deleteOwner } from '@/lib/repo'
-import { useAllMolds, useBuildings, useOwner, useTransactions } from '@/lib/hooks'
+import { useAllMolds, useBuildings, useOwner, useTransactions, useCollectionState } from '@/lib/hooks'
+import type { SyncedTransaction } from '@/lib/types'
 import { byId, buildingName, groupBy } from '@/lib/select'
 import { buildingReceivable, receiptsForBuilding } from '@/lib/compute/profit'
 import { money } from '@/lib/format'
+import { PaymentReceiptList } from '@/components/PaymentReceiptList'
 
 export function OwnerDetail() {
   const { id } = useParams()
@@ -20,6 +22,7 @@ export function OwnerDetail() {
   const buildings = useBuildings()
   const molds = useAllMolds()
   const txns = useTransactions()
+  const { rows: receiptTransactions, loaded: transactionsLoaded } = useCollectionState<SyncedTransaction>('syncedTransactions')
   const moldsByBuilding = React.useMemo(() => groupBy(molds, (m) => m.buildingId), [molds])
 
   const navigate = useNavigate()
@@ -109,6 +112,14 @@ export function OwnerDetail() {
               })}
             </div>
           )}
+        </section>
+        <section className="space-y-2">
+          <h2 className="px-1 text-sm font-semibold text-muted-foreground">Owner receipts</h2>
+          <PaymentReceiptList
+            transactions={receiptTransactions.filter((transaction) => obuildings.some((building) => building.id === transaction.buildingId))}
+            locationFor={(transaction) => buildingName(buildings.find((building) => building.id === transaction.buildingId), ownersById)}
+            loaded={transactionsLoaded}
+          />
         </section>
       </div>
     </>

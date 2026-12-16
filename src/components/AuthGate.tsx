@@ -3,9 +3,11 @@ import { getIdTokenResult, onAuthStateChanged, GoogleAuthProvider, RecaptchaVeri
 import { doc, getDoc } from 'firebase/firestore'
 import { httpsCallable } from 'firebase/functions'
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication'
+import { SplashScreen } from '@capacitor/splash-screen'
 import { auth, firebaseConfigured, firestore, functions } from '@/lib/firebase'
 import { setActiveAccount } from '@/lib/accountContext'
 import { isNative } from '@/lib/native'
+import { StartupSplash } from '@/components/StartupSplash'
 import type { AccountMember } from '@/lib/types'
 
 interface AuthState {
@@ -23,12 +25,14 @@ export function useAccount() {
 }
 
 function Loading({ children }: { children: React.ReactNode }) {
-  return <div className="flex min-h-dvh items-center justify-center bg-background p-6 text-center">{children}</div>
+  return <main className="flex min-h-dvh items-center justify-center bg-background p-6">{children}</main>
 }
 
 export function AuthGate({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = React.useState(() => auth?.currentUser ?? null)
+  const [user, setUser] = React.useState<User | null>(null)
+  const [authResolved, setAuthResolved] = React.useState(!auth)
   const [account, setAccount] = React.useState<AuthState>()
+  const [accountResolved, setAccountResolved] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
   const [phone, setPhone] = React.useState('')
@@ -37,15 +41,24 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   const [nativeVerificationId, setNativeVerificationId] = React.useState('')
   const [nativeCodeSent, setNativeCodeSent] = React.useState(false)
   const [nativeListeners, setNativeListeners] = React.useState<Array<{ remove: () => Promise<void> }>>([])
+  const [nativeAuthResolved, setNativeAuthResolved] = React.useState(!isNative())
+  const [splashHidden, setSplashHidden] = React.useState(false)
+  const [splashStartedAt] = React.useState(() => Date.now())
   const recaptcha = React.useRef<RecaptchaVerifier>()
+  const nativeExchange = React.useRef<Promise<void> | null>(null)
   const nativePlatform = isNative()
 
   const exchangeNativeSession = React.useCallback(async () => {
     if (!auth || !functions) throw new Error('Firebase is not configured.')
-    const { token: identityToken } = await FirebaseAuthentication.getIdToken({ forceRefresh: true })
-    const exchange = httpsCallable<{ identityToken: string }, { token: string }>(functions, 'exchangeNativeAuthToken')
-    const result = await exchange({ identityToken })
-    await signInWithCustomToken(auth, result.data.token)
+    if (!nativeExchange.current) {
+      nativeExchange.current = (async () => {
+        const { token: identityToken } = await FirebaseAuthentication.getIdToken({ forceRefresh: true })
+        const exchange = httpsCallable<{ identityToken: string }, { token: string }>(functions, 'exchangeNativeAuthToken')
+        const result = await exchange({ identityToken })
+        await signInWithCustomToken(auth, result.data.token)
+      })().finally(() => { nativeExchange.current = null })
+    }
+    await nativeExchange.current
   }, [])
 
   React.useEffect(() => {
@@ -56,19 +69,30 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       try {
         const handle = await FirebaseAuthentication.addListener('authStateChange', async ({ user: nativeUser }) => {
           if (!active || !nativeUser) return
+          setNativeAuthResolved(false)
           try {
             await exchangeNativeSession()
+            if (active) setNativeAuthResolved(true)
           } catch (error) {
-            if (active) setError((error as Error).message)
+            if (active) {
+              setError((error as Error).message)
+              setNativeAuthResolved(true)
+            }
           }
         })
         listener = handle
         const current = await FirebaseAuthentication.getCurrentUser()
         if (active && current.user) {
           await exchangeNativeSession()
+          if (active) setNativeAuthResolved(true)
+        } else if (active && !nativeExchange.current) {
+          setNativeAuthResolved(true)
         }
       } catch (error) {
-        if (active) setError((error as Error).message)
+        if (active) {
+          setError((error as Error).message)
+          setNativeAuthResolved(true)
+        }
       }
     })()
     return () => { active = false; void listener?.remove() }
@@ -76,7 +100,12 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
   React.useEffect(() => {
     if (!auth) return
-    return onAuthStateChanged(auth, setUser)
+    return onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser)
+      setAccount(undefined)
+      setAccountResolved(false)
+      setAuthResolved(true)
+    })
   }, [])
 
   const resolvePhoneAccount = React.useCallback(async (signedInUser: User): Promise<AuthState> => {
@@ -92,13 +121,21 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   }, [])
 
   React.useEffect(() => {
-    if (!auth || !user || !firestore) {
+    if (!auth || !firestore) {
       setAccount(undefined)
+      setAccountResolved(true)
+      setActiveAccount(undefined, undefined)
+      return
+    }
+    if (!user) {
+      setAccount(undefined)
+      setAccountResolved(false)
       setActiveAccount(undefined, undefined)
       return
     }
     let cancelled = false
     setAccount(undefined)
+    setAccountResolved(false)
     setActiveAccount(undefined, undefined)
     setError('')
     void (async () => {
@@ -111,6 +148,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
           if (cancelled) return
           setActiveAccount(resolved.accountId, resolved.uid)
           setAccount(resolved)
+          setAccountResolved(true)
           return
         }
         if (signInProvider !== 'google.com') throw new Error('Use Google for admin access or an assigned phone number for team access.')
@@ -131,8 +169,12 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         const member = memberSnap.data() as AccountMember
         setActiveAccount(accountId, user.uid)
         setAccount({ accountId, uid: user.uid, member })
+        setAccountResolved(true)
       } catch (e) {
-        if (!cancelled) setError((e as Error).message)
+        if (!cancelled) {
+          setError((e as Error).message)
+          setAccountResolved(true)
+        }
       }
     })()
     return () => { cancelled = true }
@@ -144,6 +186,33 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     if (nativePlatform || !auth) return
     void getRedirectResult(auth).catch((e) => setError((e as Error).message))
   }, [])
+
+  const signedIn = authResolved && nativeAuthResolved && !!user
+  const resolvedState = !authResolved || !nativeAuthResolved || (signedIn && !accountResolved)
+  const shouldShowSplash = resolvedState || (!!user && accountResolved && !!account && !splashHidden)
+  const authStateKnown = authResolved && nativeAuthResolved && (!user || accountResolved)
+  const splashMessage = !authResolved || !nativeAuthResolved
+    ? 'Checking sign-in…'
+    : user && !accountResolved
+      ? 'Loading your account…'
+      : account && !splashHidden
+        ? 'Preparing your workspace…'
+        : 'Checking sign-in…'
+
+  React.useEffect(() => {
+    if (!nativePlatform || !authStateKnown) return
+    let secondFrame = 0
+    const firstFrame = window.requestAnimationFrame(() => {
+      secondFrame = window.requestAnimationFrame(() => { void SplashScreen.hide().catch(() => undefined) })
+    })
+    return () => { window.cancelAnimationFrame(firstFrame); window.cancelAnimationFrame(secondFrame) }
+  }, [nativePlatform, authStateKnown])
+
+  React.useEffect(() => {
+    if (!account || splashHidden) return
+    const timer = window.setTimeout(() => setSplashHidden(true), Math.max(0, 350 - (Date.now() - splashStartedAt)))
+    return () => window.clearTimeout(timer)
+  }, [account, splashHidden, splashStartedAt])
 
   React.useEffect(() => {
     if (!nativePlatform || !user || !nativeCodeSent) return
@@ -159,8 +228,9 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   }
 
   if (!firebaseConfigured || !auth || !firestore || !functions) {
-    return <Loading><div><h1 className="text-xl font-semibold">Firebase is not configured</h1><p className="mt-2 text-sm text-muted-foreground">Set VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, and VITE_FIREBASE_APP_ID.</p></div></Loading>
+    return <div className="flex min-h-dvh items-center justify-center bg-background p-6 text-center"><div><h1 className="text-xl font-semibold">Firebase is not configured</h1><p className="mt-2 text-sm text-muted-foreground">Set VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, and VITE_FIREBASE_APP_ID.</p></div></div>
   }
+  if (shouldShowSplash) return <StartupSplash status={splashMessage} />
   if (!user) {
     const firebaseAuth = auth
     if (!firebaseAuth) return <Loading>Firebase Authentication is unavailable.</Loading>

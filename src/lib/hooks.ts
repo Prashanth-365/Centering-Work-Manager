@@ -8,14 +8,21 @@ import type { DomainCollection } from './firestoreTypes'
 import { getAssignedFinancePage } from './repo'
 import { confirmedTransactions, pendingOnlineTransactions } from './settlement'
 
-function useCollection<T>(name: DomainCollection, constraints: Parameters<typeof accountQuery>[1] = [], fallback: T[] = []): T[] {
+export function useCollectionState<T>(name: DomainCollection, constraints: Parameters<typeof accountQuery>[1] = [], fallback: T[] = []) {
   const [rows, setRows] = React.useState<T[]>([])
+  const [loaded, setLoaded] = React.useState(false)
+  const constraintKey = JSON.stringify(constraints)
   React.useEffect(() => {
     setRows([])
-    if (!firestore) return
-    return watchDomain<T>(name, setRows, () => setRows(fallback), constraints)
-  }, [name, JSON.stringify(constraints)])
-  return rows
+    setLoaded(false)
+    if (!firestore) { setLoaded(true); return }
+    return watchDomain<T>(name, (value) => { setRows(value); setLoaded(true) }, () => { setRows(fallback); setLoaded(true) }, constraints)
+  }, [name, constraintKey])
+  return { rows, loaded }
+}
+
+function useCollection<T>(name: DomainCollection, constraints: Parameters<typeof accountQuery>[1] = [], fallback: T[] = []): T[] {
+  return useCollectionState<T>(name, constraints, fallback).rows
 }
 
 export function useProvisionalTotalForWorker(workerId?: string): number {
@@ -81,16 +88,21 @@ function useDocument<T>(name: DomainCollection, id?: string): T | undefined {
   return value
 }
 
-function useSettingDocument<T>(fallback: T): T {
+function useSettingDocument<T>(fallback: T): { value: T; loaded: boolean } {
   const [settings, setSettings] = React.useState(fallback)
+  const [loaded, setLoaded] = React.useState(!firestore)
   React.useEffect(() => {
-    if (!firestore) return
-    return watchSettings<T>((value) => setSettings(value ?? fallback), () => setSettings(fallback))
+    if (!firestore) { setLoaded(true); return }
+    return watchSettings<T>((value) => { setSettings(value ?? fallback); setLoaded(true) }, () => { setSettings(fallback); setLoaded(true) })
   }, [])
-  return settings
+  return { value: settings, loaded }
 }
 
 export function useSettings() {
+  return useSettingDocument<Settings>(defaultSettings()).value
+}
+
+export function useSettingsState() {
   return useSettingDocument<Settings>(defaultSettings())
 }
 

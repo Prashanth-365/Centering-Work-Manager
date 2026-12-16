@@ -1,10 +1,11 @@
 import * as React from 'react'
 import { Delete, Fingerprint, Lock } from 'lucide-react'
-import { useSettings } from '@/lib/hooks'
+import { useSettingsState } from '@/lib/hooks'
 import { verifyPin } from '@/lib/crypto'
 import { verifyBiometric } from '@/lib/biometric'
 import { onAppStateChange } from '@/lib/native'
 import { applyTheme } from '@/lib/theme'
+import { StartupSplash } from '@/components/StartupSplash'
 import type { AppLockConfig } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -108,17 +109,26 @@ function LockScreen({ lock, onUnlock }: { lock: AppLockConfig; onUnlock: () => v
 }
 
 export function LockGate({ children }: { children: React.ReactNode }) {
-  const settings = useSettings()
-  const [unlocked, setUnlocked] = React.useState(() => sessionStorage.getItem(KEY) === '1')
+  const { value: settings, loaded: settingsLoaded } = useSettingsState()
+  const [unlocked, setUnlocked] = React.useState(false)
+  const [unlockStateLoaded, setUnlockStateLoaded] = React.useState(false)
 
   // Reconcile the account theme; the boot script applies the local mirror first.
   React.useEffect(() => {
+    if (!settingsLoaded) return
     applyTheme(settings?.theme ?? 'dark')
-  }, [settings?.theme])
+  }, [settings?.theme, settingsLoaded])
 
   const lock = settings?.appLock
   const enabled = !!lock?.enabled
   const relockMs = (lock?.relockMinutes ?? 2) * 60_000
+
+  React.useEffect(() => {
+    if (settingsLoaded) {
+      setUnlocked(sessionStorage.getItem(KEY) === '1')
+      setUnlockStateLoaded(true)
+    }
+  }, [settingsLoaded])
 
   // Re-lock after the app has been backgrounded longer than relockMinutes (§14).
   React.useEffect(() => {
@@ -146,6 +156,7 @@ export function LockGate({ children }: { children: React.ReactNode }) {
     }
   }, [enabled, relockMs])
 
+  if (!settingsLoaded || !unlockStateLoaded) return <StartupSplash status="Loading your account…" />
   if (!enabled || unlocked || !lock?.pinHash || !lock?.salt) return <>{children}</>
 
   return (
