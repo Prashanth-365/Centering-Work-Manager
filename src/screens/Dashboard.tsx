@@ -93,7 +93,7 @@ export function Dashboard() {
     [buildings, moldsByBuilding, attendance, workersById, txns],
   )
 
-  const activeBuildings = buildingComputed.filter((x) => x.building.status !== 'Closed')
+  const activeBuildings = buildingComputed.filter((x) => x.building.status !== 'Cleared' && x.building.status !== 'Closed')
 
   // Period selectors — Money and Overhead each scope their figures independently.
   const [moneyPeriod, setMoneyPeriod] = React.useState<Period>(() => periodNow('month'))
@@ -177,7 +177,7 @@ export function Dashboard() {
   const goCollect = React.useMemo(() => {
     const items: { mold: (typeof molds)[number]; building: (typeof buildings)[number]; owner?: string; amount: number; days: number }[] = []
     for (const b of buildings) {
-      if (b.status === 'Closed') continue
+      if (b.status === 'Cleared' || b.status === 'Closed') continue
       for (const m of moldsByBuilding.get(b.id) ?? []) {
         if ((m.workStatus === 'Completed' || m.workStatus === 'Material Removed') && m.paymentStatus !== 'Paid') {
           const ref = m.removedDate ?? m.completedDate ?? m.startDate
@@ -405,8 +405,8 @@ export function Dashboard() {
               <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
                 {[...buildingComputed]
                   .sort((a, b) => {
-                    const ac = a.building.status === 'Closed' ? 1 : 0
-                    const bc = b.building.status === 'Closed' ? 1 : 0
+                    const ac = a.building.status === 'Cleared' || a.building.status === 'Closed' ? 1 : 0
+                    const bc = b.building.status === 'Cleared' || b.building.status === 'Closed' ? 1 : 0
                     return ac - bc || b.margin - a.margin
                   })
                   .slice(0, 8)

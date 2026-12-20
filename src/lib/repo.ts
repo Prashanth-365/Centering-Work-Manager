@@ -7,6 +7,7 @@ import type { Attendance, Building, CategoryMap, FinanceSubcategoryValue, Mold, 
 import { DEFAULTS, DEFAULT_SHIFT_BLOCKS, normalizeCategoryName } from './constants'
 import { listDomain, listDomainPage, saveSettings, softDeleteDomain, softDeleteAttendanceWithBlocks, writeAttendanceWithBlocks, writeDomain, writeDomainBatch, getDomain, getAccountSettings } from './firestoreData'
 import type { DomainCollection } from './firestoreTypes'
+import { buildingDatesFromMolds, buildingStatusFromMolds, moldPaymentStatusFromAmounts, moldStatusFromDates, moldStatusWithPayment, validateMoldDates } from './lifecycle'
 
 const currentSettings = async (): Promise<Settings> => (await getAccountSettings<Settings>()) ?? {
   id: 'app', shiftBlocks: DEFAULT_SHIFT_BLOCKS, defaultFoodBreakfast: DEFAULTS.foodBreakfast, defaultFoodLunch: DEFAULTS.foodLunch,
@@ -14,31 +15,113 @@ const currentSettings = async (): Promise<Settings> => (await getAccountSettings
   defaultMaxDaysPerWeek: DEFAULTS.maxDaysPerWeek, collectAlertDays: DEFAULTS.collectAlertDays,
   weekStartsOn: DEFAULTS.weekStartsOn, financeImportTag: 'construction', appLock: { enabled: false }, updatedAt: Date.now(),
 }
+
 const create = (name: DomainCollection, id: string, value: object) => writeDomain(name, id, value, { create: true })
 const update = (name: DomainCollection, id: string, value: object) => writeDomain(name, id, value)
 const activeRows = <T>(name: DomainCollection) => listDomain<T>(name)
 const read = <T>(name: DomainCollection, id: string) => getDomain<T>(name, id)
 
-export async function createBuilding(data: Partial<Building> = {}): Promise<string> {
-  const id = data.id ?? uuid(); await create('buildings', id, { status: 'Yet to Start', ...data, id }); return id
+async function reconcileBuilding(buildingId: string): Promise<void> {
+  const [building, molds, transactions, attendance] = await Promise.all([
+    read<Building>('buildings', buildingId),
+    listDomain<Mold>('molds', [where('buildingId', '==', buildingId)]),
+    listDomain<SyncedTransaction>('syncedTransactions', [where('buildingId', '==', buildingId)]),
+    listDomain<Attendance>('attendance', [where('buildingId', '==', buildingId)]),
+  ])
+  if (!building) return
+  const assignedSettledReceipts = transactions.filter((txn) => txn.subCategory === 'OwnerReceipt' && txn.assignmentStatus === 'assigned' && (txn.status == null || txn.status === 'confirmed') && !txn.locallyDeleted)
+  const updatedMolds = molds.map((mold) => {
+    const moldAttendance = attendance.filter((entry) => entry.moldId === mold.id)
+    const attendanceStart = moldAttendance.map((entry) => entry.date).filter(Boolean).sort()[0]
+    const startDate = mold.startDate ?? attendanceStart
+    const received = assignedSettledReceipts.filter((txn) => txn.moldId === mold.id).reduce((sum, txn) => sum + txn.amount, 0)
+    const paymentStatus = moldPaymentStatusFromAmounts(mold.billAmount, received)
+    const workStatus = paymentStatus === 'Paid' ? 'Cleared' : moldStatusFromDates(startDate, mold.completedDate, mold.removedDate, moldAttendance.length > 0)
+    return { ...mold, startDate, paymentStatus, workStatus }
+  })
+  for (const mold of updatedMolds) {
+    const original = molds.find((row) => row.id === mold.id)!
+    if (original.paymentStatus !== mold.paymentStatus || original.workStatus !== mold.workStatus || original.startDate !== mold.startDate) {
+      await update('molds', mold.id, { paymentStatus: mold.paymentStatus, workStatus: mold.workStatus, startDate: mold.startDate })
+    }
+  }
+  const billedMolds = updatedMolds.filter((mold) => (mold.billAmount ?? 0) > 0)
+  const allPaid = billedMolds.length > 0 && billedMolds.every((mold) => mold.paymentStatus === 'Paid')
+  const nextStatus = allPaid && (building.status === 'Completed' || building.status === 'Cleared' || building.status === 'Closed')
+    ? 'Cleared'
+    : building.status === 'Cleared' && !allPaid
+      ? buildingStatusFromMolds(updatedMolds, 'In Progress')
+      : buildingStatusFromMolds(updatedMolds, building.status)
+  const isCleared = nextStatus === 'Cleared'
+  const lastReceipt = isCleared ? assignedSettledReceipts.map((txn) => txn.date).filter(Boolean).sort().at(-1) : undefined
+  const dates = buildingDatesFromMolds(
+    updatedMolds,
+    isCleared ? {} : building,
+    lastReceipt,
+  )
+
+  const patch: Partial<Building> = {}
+  if (building.status !== nextStatus) patch.status = nextStatus
+  if (building.startDate !== dates.startDate) patch.startDate = dates.startDate
+  if (building.endDate !== dates.endDate) patch.endDate = dates.endDate
+  if (isCleared) {
+    if (building.startDateOverride) patch.startDateOverride = undefined
+    if (building.endDateOverride) patch.endDateOverride = undefined
+  }
+  if (Object.keys(patch).length) await update('buildings', buildingId, patch)
 }
-export async function updateBuilding(id: string, patch: Partial<Building>): Promise<void> { await update('buildings', id, patch) }
+
+export async function reconcileAllBuildings(): Promise<void> {
+  const buildings = await listDomain<Building>('buildings')
+  for (const building of buildings) await reconcileBuilding(building.id)
+}
+
+export async function createBuilding(data: Partial<Building> = {}): Promise<string> {
+  const id = data.id ?? uuid(); await create('buildings', id, { status: 'Yet to Start', ...data, id }); await reconcileBuilding(id); return id
+}
+export async function updateBuilding(id: string, patch: Partial<Building>): Promise<void> {
+  await update('buildings', id, patch)
+  if ('status' in patch || 'startDateOverride' in patch || 'endDateOverride' in patch) await reconcileBuilding(id)
+}
 export async function deleteBuilding(id: string): Promise<void> {
   const [molds, attendance] = await Promise.all([listDomain<Mold>('molds', [where('buildingId', '==', id)]), listDomain<Attendance>('attendance', [where('buildingId', '==', id)])])
   await writeDomainBatch([], [], [...molds.map(x => ({ collection: 'molds' as const, id: x.id })), ...attendance.map(x => ({ collection: 'attendance' as const, id: x.id, attendance: { workerId: x.workerId, date: x.date, blocks: x.blocks } })), { collection: 'buildings', id }])
 }
 export async function nextMoldOrder(buildingId: string): Promise<number> { return (await listDomain<Mold>('molds', [where('buildingId', '==', buildingId)])).reduce((m,x)=>Math.max(m,x.order),0)+1 }
 export async function createMold(data: Partial<Mold> & { buildingId: string; floorName: string }): Promise<string> {
-  const id=data.id??uuid(), order=data.order??await nextMoldOrder(data.buildingId); await create('molds',id,{workStatus:'Not Started',paymentStatus:'Not Billed',...data,id,order,floorName:data.floorName.trim()}); return id
+  const id=data.id??uuid(), order=data.order??await nextMoldOrder(data.buildingId); await create('molds',id,{workStatus:'Not Started',paymentStatus:'Not Billed',...data,id,order,floorName:data.floorName.trim()}); await reconcileBuilding(data.buildingId); return id
 }
-export async function updateMold(id: string, patch: Partial<Mold>): Promise<void> { await update('molds',id,patch) }
+export async function updateMold(id: string, patch: Partial<Mold>): Promise<void> {
+  const existing = await read<Mold>('molds', id)
+  if (!existing) return
+  const next = { ...existing, ...patch }
+  if ('workStatus' in patch && patch.workStatus === 'Completed' && !next.completedDate) throw new Error('Set a cast date before marking the floor Completed.')
+  if ('workStatus' in patch && patch.workStatus === 'Material Removed' && !next.removedDate) throw new Error('Set a removal date before marking the floor Material Removed.')
+  const validation = validateMoldDates(next)
+  if (validation) throw new Error(validation)
+  const savedPatch = { ...patch }
+  if ('billAmount' in patch) {
+    const receipts = (await listDomain<SyncedTransaction>('syncedTransactions', [where('moldId', '==', id)]))
+      .filter((txn) => txn.assignmentStatus === 'assigned' && (txn.status == null || txn.status === 'confirmed') && txn.subCategory === 'OwnerReceipt')
+      .reduce((sum, txn) => sum + txn.amount, 0)
+    const paymentStatus = moldPaymentStatusFromAmounts(next.billAmount, receipts)
+    savedPatch.paymentStatus = paymentStatus
+    savedPatch.workStatus = moldStatusWithPayment(next, false, paymentStatus)
+  } else if ('startDate' in patch || 'completedDate' in patch || 'removedDate' in patch) {
+    savedPatch.workStatus = moldStatusWithPayment(next, false, next.paymentStatus)
+  }
+  await update('molds', id, savedPatch)
+  await reconcileBuilding(next.buildingId)
+}
 export async function saveMoldBill(id: string, bill: NonNullable<Mold['bill']>): Promise<void> {
-  const t=billTotals(bill); await update('molds',id,{bill:{...bill,updatedAt:Date.now()},billAmount:t.total>0?Math.round(t.total):undefined,sqft:t.sqft>0?t.sqft:undefined})
+  const t=billTotals(bill); await updateMold(id,{bill:{...bill,updatedAt:Date.now()},billAmount:t.total>0?Math.round(t.total):undefined,sqft:t.sqft>0?t.sqft:undefined})
 }
 export async function deleteMold(id: string): Promise<void> {
+  const mold = await read<Mold>('molds', id)
   const attendance=await listDomain<Attendance>('attendance',[where('moldId','==',id)])
   // Intentionally keep attendance records and only clear mold linkage so markers remain visible.
   await writeDomainBatch([],attendance.map(a=>({collection:'attendance' as const,id:a.id,data:{moldId:null}})),[{collection:'molds',id}])
+  if (mold) await reconcileBuilding(mold.buildingId)
 }
 export async function createWorker(data: Partial<Worker> & {name:string;dailyWage?:number;effectiveFrom?:string}):Promise<string>{
   const id=data.id??uuid(),s=await currentSettings(),{dailyWage,effectiveFrom,wageHistory,...rest}=data
@@ -61,9 +144,9 @@ export async function deleteOwner(id:string):Promise<void>{await softDeleteDomai
 export async function quickCreateOwner(name:string):Promise<string>{return createOwner({name})}
 export async function blocksTakenOnDay(workerId:string,date:string,excludeId?:string):Promise<Set<number>>{const rows=await listDomain<Attendance>('attendance',[where('workerId','==',workerId),where('date','==',date)]);return new Set(rows.filter(a=>a.id!==excludeId).flatMap(a=>a.blocks))}
 async function assertNoBlockClash(workerId:string,date:string,blocks:number[],excludeId?:string):Promise<void>{const taken=await blocksTakenOnDay(workerId,date,excludeId),clash=blocks.filter(b=>taken.has(b));if(clash.length)throw new Error(`Block ${clash.join(', ')} already recorded for this worker on ${date}. Each block can only be worked once a day.`)}
-export async function createAttendance(data:Partial<Attendance>&{workerId:string;buildingId:string;date:string}):Promise<string>{const id=data.id??uuid(),blocks=data.blocks??[];await assertNoBlockClash(data.workerId,data.date,blocks);await writeAttendanceWithBlocks(id,{blocks:[],dayFraction:0,...data,id},blocks);return id}
-export async function updateAttendance(id:string,patch:Partial<Attendance>):Promise<void>{const old=await read<Attendance>('attendance',id);if(!old)return;const workerId=patch.workerId??old.workerId,date=patch.date??old.date,blocks=patch.blocks??old.blocks;await assertNoBlockClash(workerId,date,blocks,id);await writeAttendanceWithBlocks(id,{...old,...patch,workerId,date,id},blocks,old)}
-export async function deleteAttendance(id:string):Promise<void>{const a=await read<Attendance>('attendance',id);if(a)await softDeleteAttendanceWithBlocks(id,a.workerId,a.date,a.blocks)}
+export async function createAttendance(data:Partial<Attendance>&{workerId:string;buildingId:string;date:string}):Promise<string>{const id=data.id??uuid(),blocks=data.blocks??[];await assertNoBlockClash(data.workerId,data.date,blocks);await writeAttendanceWithBlocks(id,{blocks:[],dayFraction:0,...data,id},blocks);await reconcileBuilding(data.buildingId);return id}
+export async function updateAttendance(id:string,patch:Partial<Attendance>):Promise<void>{const old=await read<Attendance>('attendance',id);if(!old)return;const workerId=patch.workerId??old.workerId,date=patch.date??old.date,blocks=patch.blocks??old.blocks;await assertNoBlockClash(workerId,date,blocks,id);await writeAttendanceWithBlocks(id,{...old,...patch,workerId,date,id},blocks,old);await reconcileBuilding(patch.buildingId??old.buildingId)}
+export async function deleteAttendance(id:string):Promise<void>{const a=await read<Attendance>('attendance',id);if(a){await softDeleteAttendanceWithBlocks(id,a.workerId,a.date,a.blocks);await reconcileBuilding(a.buildingId)}}
 export async function createOtherExpenseType(name:string):Promise<string>{const normalized=name.trim().toLowerCase(),existing=(await activeRows<OtherExpenseType>('otherExpenseTypes')).find(t=>t.name.toLowerCase()===normalized);if(existing)return existing.id;const id=uuid();await create('otherExpenseTypes',id,{id,name:name.trim()});return id}
 export async function removeOtherExpenseType(id:string):Promise<void>{await softDeleteDomain('otherExpenseTypes',id)}
 export async function setCategoryMap(sourceName:string,type:SubCategory):Promise<void>{const norm=normalizeCategoryName(sourceName),items=await activeRows<CategoryMap>('categoryMap'),existing=items.find(c=>c.kind!=='financeCategory'&&normalizeCategoryName(c.sourceName)===norm);if(existing)await update('categoryMap',existing.id,{type,sourceName});else{const id=uuid();await create('categoryMap',id,{id,sourceName,type,kind:'legacySubcategory'})}}
@@ -74,23 +157,46 @@ export async function setFinanceSubcategoryValue(constructionCategory:SubCategor
 export async function removeFinanceSubcategoryValue(id:string):Promise<void>{await softDeleteDomain('financeSubcategoryValues',id)}
 export async function setTransactionAlias(alias:Omit<TransactionAlias,'id'|'accountId'>):Promise<void>{const items=await activeRows<TransactionAlias>('transactionAliases'),existing=items.find(x=>x.financeCategory===alias.financeCategory&&x.financeSubcategory===alias.financeSubcategory&&x.constructionCategory===alias.constructionCategory&&x.targetType===alias.targetType&&x.targetId===alias.targetId);if(existing)await update('transactionAliases',existing.id,alias);else{const id=uuid();await create('transactionAliases',id,{...alias,id})}}
 export async function removeTransactionAlias(id:string):Promise<void>{await softDeleteDomain('transactionAliases',id)}
-export async function deleteFinanceTransaction(id:string):Promise<void>{await softDeleteDomain('syncedTransactions',id)}
+export async function deleteFinanceTransaction(id:string):Promise<void>{const txn=await read<SyncedTransaction>('syncedTransactions',id);if(!txn) return;if(txn.mergedBankTxnId||txn.originatedInApp)throw new Error('Resolve the linked payment before deleting it.');if(txn.source==='financeImport')await update('syncedTransactions',id,{locallyDeleted:true});else await softDeleteDomain('syncedTransactions',id);if(txn.subCategory==='OwnerReceipt'&&txn.buildingId)await reconcileBuilding(txn.buildingId)}
+export async function updateCompletedTransaction(id: string, values: Pick<SyncedTransaction, 'date' | 'amount' | 'description'>): Promise<void> {
+  const txn = await read<SyncedTransaction>('syncedTransactions', id)
+  if (!txn || txn.locallyDeleted || txn.assignmentStatus !== 'assigned' || (txn.status != null && txn.status !== 'confirmed')) throw new Error('This payment is no longer available to edit.')
+  if (!Number.isFinite(values.amount) || values.amount <= 0) throw new Error('Enter an amount greater than zero.')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(values.date) || new Date(`${values.date}T00:00:00.000Z`).toISOString().slice(0, 10) !== values.date) throw new Error('Enter a valid payment date.')
+  if (txn.mergedBankTxnId || txn.originatedInApp) throw new Error('Resolve the linked payment before editing it.')
+  const description = values.description?.trim() ?? ''
+  await update('syncedTransactions', id, {
+    date: values.date,
+    amount: values.amount,
+    description: description || undefined,
+    ...(txn.source === 'financeImport' ? { dateOverride: values.date, amountOverride: values.amount, descriptionOverride: description } : {}),
+  })
+  if (txn.subCategory === 'OwnerReceipt' && txn.buildingId) await reconcileBuilding(txn.buildingId)
+}
 export async function createInAppPayment(input: Omit<SyncedTransaction, 'id' | 'accountId' | 'createdAt' | 'createdBy' | 'updatedAt' | 'deletedAt' | 'deletedBy' | 'firstSeenAt' | 'lastSeenAmount'>): Promise<string> {
   const id = uuid(), timestamp = Date.now()
   await create('syncedTransactions', id, { ...input, id, firstSeenAt: timestamp, updatedAt: timestamp, lastSeenAmount: input.amount })
+  if (input.buildingId && input.subCategory === 'OwnerReceipt' && input.status !== 'provisional' && input.status !== 'failed' && input.status !== 'duplicate') await reconcileBuilding(input.buildingId)
   return id
 }
 export async function createFinancePayment(input: Omit<SyncedTransaction, 'id' | 'accountId' | 'createdAt' | 'createdBy' | 'updatedAt' | 'deletedAt' | 'deletedBy' | 'firstSeenAt' | 'lastSeenAmount'>): Promise<string> {
   return createInAppPayment(input)
 }
-export async function updateSettlementStatus(id: string, status: SettlementStatus): Promise<void> { await update('syncedTransactions', id, { status }) }
+export async function updateSettlementStatus(id: string, status: SettlementStatus): Promise<void> { const txn=await read<SyncedTransaction>('syncedTransactions',id); await update('syncedTransactions', id, { status }); if(txn?.buildingId && txn.subCategory === 'OwnerReceipt') await reconcileBuilding(txn.buildingId) }
 export async function updateWorkerVpa(id: string, values: Pick<Worker, 'vpa' | 'payeeName' | 'bankLabel'>): Promise<void> { await updateWorker(id, values) }
 export async function reconcileFinanceTransactions(rows: SyncedTransaction[], mergedPaymentIds: string[] = []): Promise<void> {
-  const existing = new Set((await getFinanceTransactions()).map((row) => row.id))
+  const existingRows = await getFinanceTransactions()
+  const existing = new Set(existingRows.map((row) => row.id))
   const creates = rows.filter((row) => !existing.has(row.id)).map((row) => ({ collection: 'syncedTransactions' as const, id: row.id, data: row }))
   const updates = rows.filter((row) => existing.has(row.id)).map((row) => ({ collection: 'syncedTransactions' as const, id: row.id, data: row }))
   const paymentUpdates = mergedPaymentIds.filter((id) => existing.has(id)).map((id) => ({ collection: 'syncedTransactions' as const, id, data: { mergedBankTxnId: rows.find((row) => row.originatedInApp === id)?.id } }))
   await writeDomainBatch(creates, [...updates, ...paymentUpdates])
+  const changedIds = new Set([...rows.map((row) => row.id), ...mergedPaymentIds])
+  const buildingIds = new Set([
+    ...existingRows.filter((row) => changedIds.has(row.id) && row.subCategory === 'OwnerReceipt' && row.assignmentStatus === 'assigned').map((row) => row.buildingId),
+    ...rows.filter((row) => row.subCategory === 'OwnerReceipt' && row.assignmentStatus === 'assigned').map((row) => row.buildingId),
+  ].filter((id): id is string => !!id))
+  for (const buildingId of buildingIds) await reconcileBuilding(buildingId)
 }
 export async function markFinanceDuplicateResolved(bankId: string, paymentId: string, outcome: 'duplicate' | 'separate'): Promise<void> {
   const rows = await getFinanceTransactions()
@@ -103,6 +209,7 @@ export async function markFinanceDuplicateResolved(bankId: string, paymentId: st
     if (payment.status !== 'confirmed') throw new Error('Only a confirmed payment can be marked as a duplicate.')
     if (bank.reconciliationCandidateIds?.length && !bank.reconciliationCandidateIds.includes(linkedPaymentId)) throw new Error('The selected payment is not a current reconciliation candidate.')
     await writeDomainBatch([], [{ collection: 'syncedTransactions', id: linkedPaymentId, data: { mergedBankTxnId: bankId } }, { collection: 'syncedTransactions', id: bankId, data: { status: 'duplicate', assignmentStatus: 'assigned', originatedInApp: linkedPaymentId, reconciliationCandidateIds: undefined, reconciliationReviewedSeparate: undefined } }])
+    if (bank.buildingId) await reconcileBuilding(bank.buildingId)
     return
   }
   const updates: { collection: 'syncedTransactions'; id: string; data: object }[] = [{ collection: 'syncedTransactions', id: bankId, data: { status: 'confirmed', assignmentStatus: 'needsReview', originatedInApp: undefined, reconciliationCandidateIds: undefined, settlementEntityId: undefined, reconciliationReviewedSeparate: true } }]
@@ -111,6 +218,7 @@ export async function markFinanceDuplicateResolved(bankId: string, paymentId: st
     updates.push({ collection: 'syncedTransactions', id: linkedPaymentId, data: { mergedBankTxnId: undefined, ...(linkedPayment.status === 'provisional' ? { status: 'failed' } : {}) } })
   }
   await writeDomainBatch([], updates)
+  if (bank?.buildingId) await reconcileBuilding(bank.buildingId)
 }
 export async function resolveAmbiguousFinanceDuplicate(bankId: string, paymentId: string): Promise<void> {
   const rows = await getFinanceTransactions()
@@ -130,6 +238,7 @@ export async function resolveAmbiguousFinanceDuplicate(bankId: string, paymentId
       originatedInApp: paymentId, reconciliationCandidateIds: undefined, reconciliationReviewedSeparate: undefined,
     } },
   ])
+  if (bank.buildingId) await reconcileBuilding(bank.buildingId)
 }
 function matchesPaymentPair(bank: SyncedTransaction, payment: SyncedTransaction): boolean {
   return bank.source === 'financeImport' && bank.direction === 'debit' &&
@@ -140,9 +249,31 @@ function matchesPaymentPair(bank: SyncedTransaction, payment: SyncedTransaction)
 }
 export async function setFinanceImportTag(tag:string):Promise<void>{await updateSettings({financeImportTag:tag.trim()||'construction'})}
 export async function getFinanceImportTag():Promise<string>{return (await currentSettings()).financeImportTag?.trim()||'construction'}
-export async function assignTransaction(id:string,patch:Partial<SyncedTransaction>):Promise<void>{await update('syncedTransactions',id,{...patch,assignmentStatus:'assigned'})}
-export async function autoAssignFinanceTransactions(rows:{id:string;patch:Partial<SyncedTransaction>}[]):Promise<number>{for(let offset=0;offset<rows.length;offset+=400){const chunk=rows.slice(offset,offset+400);await writeDomainBatch([],chunk.map(row=>({collection:'syncedTransactions' as const,id:row.id,data:{...row.patch,assignmentStatus:'assigned'}})))}return rows.length}
-export async function unassignTransaction(id:string):Promise<void>{await update('syncedTransactions',id,{assignmentStatus:'unassigned',buildingId:null,moldId:null,workerId:null,materialDescription:null,otherExpenseType:null})}
+export async function assignTransaction(id:string,patch:Partial<SyncedTransaction>):Promise<void>{
+  const existing=await read<SyncedTransaction>('syncedTransactions',id)
+  await update('syncedTransactions',id,{...patch,assignmentStatus:'assigned'})
+  const buildingIds=new Set([existing?.buildingId,patch.buildingId].filter((value):value is string=>!!value))
+  if(existing?.subCategory==='OwnerReceipt'||patch.subCategory==='OwnerReceipt')for(const buildingId of buildingIds)await reconcileBuilding(buildingId)
+}
+export async function autoAssignFinanceTransactions(rows:{id:string;patch:Partial<SyncedTransaction>}[]):Promise<number>{
+  const existingRows=await getFinanceTransactions()
+  const existingById=new Map(existingRows.map((row)=>[row.id,row]))
+  const buildingIds=new Set<string>()
+  for(let offset=0;offset<rows.length;offset+=400){
+    const chunk=rows.slice(offset,offset+400)
+    await writeDomainBatch([],chunk.map(row=>({collection:'syncedTransactions' as const,id:row.id,data:{...row.patch,assignmentStatus:'assigned'}})))
+    for(const row of chunk){
+      const existing=existingById.get(row.id)
+      if(existing?.subCategory==='OwnerReceipt'||row.patch.subCategory==='OwnerReceipt'){
+        const buildingId=row.patch.buildingId??existing?.buildingId
+        if(buildingId)buildingIds.add(buildingId)
+      }
+    }
+  }
+  for(const buildingId of buildingIds)await reconcileBuilding(buildingId)
+  return rows.length
+}
+export async function unassignTransaction(id:string):Promise<void>{const txn=await read<SyncedTransaction>('syncedTransactions',id);await update('syncedTransactions',id,{assignmentStatus:'unassigned',buildingId:null,moldId:null,workerId:null,materialDescription:null,otherExpenseType:null});if(txn?.buildingId)await reconcileBuilding(txn.buildingId)}
 export async function updateSettings(patch:Partial<Settings>):Promise<void>{const current=await currentSettings();await saveSettings({...current,...patch,updatedAt:Date.now()})}
 
 export async function getFinanceTransactions():Promise<SyncedTransaction[]>{return listDomain<SyncedTransaction>('syncedTransactions')}
@@ -161,4 +292,10 @@ export async function upsertFinanceTransactions(rows: SyncedTransaction[], retir
   const updates = rows.filter((row) => existingIds.has(row.id)).map((row) => ({ collection: 'syncedTransactions' as const, id: row.id, data: row }))
   const paymentUpdates = mergedPaymentIds.filter((id) => existingIds.has(id)).map((id) => ({ collection: 'syncedTransactions' as const, id, data: { mergedBankTxnId: rows.find((row) => row.originatedInApp === id)?.id } }))
   await writeDomainBatch(creates, [...updates, ...paymentUpdates], retiredFingerprintIds.filter((id) => existingIds.has(id)).map((id) => ({ collection: 'syncedTransactions' as const, id })))
+  const changedIds = new Set([...rows.map((row) => row.id), ...retiredFingerprintIds])
+  const buildingIds = new Set([
+    ...existingRows.filter((row) => changedIds.has(row.id) && row.subCategory === 'OwnerReceipt' && row.assignmentStatus === 'assigned').map((row) => row.buildingId),
+    ...rows.filter((row) => row.subCategory === 'OwnerReceipt' && row.assignmentStatus === 'assigned').map((row) => row.buildingId),
+  ].filter((id): id is string => !!id))
+  for (const buildingId of buildingIds) await reconcileBuilding(buildingId)
 }

@@ -347,11 +347,16 @@ export async function syncConstruction(raw: RawTxn[]): Promise<Omit<SyncResult, 
     }
     const amountChanged = existing.lastSeenAmount !== r.amount
     const row: SyncedTransaction = { ...existing, ...r, source: 'financeImport', status: existing.status ?? 'confirmed', txnType: r.direction, lastSeenAmount: r.amount, updatedAt: ts }
+    if (existing.dateOverride !== undefined) row.date = existing.dateOverride
+    if (existing.amountOverride !== undefined) row.amount = existing.amountOverride
+    if (existing.descriptionOverride !== undefined) row.description = existing.descriptionOverride || undefined
+    row.locallyDeleted = existing.locallyDeleted
     if (amountChanged && existing.assignmentStatus === 'assigned') { row.assignmentStatus = 'needsReview'; flagged += 1 }
     writes.push(row)
     updated += 1
   }
   const context = await getFinanceReconciliationData()
+  // Reconciliation merges imported rows with existing records and preserves local override properties.
   const reconciled = reconcileImportedRows(writes, context.transactions, context)
   await upsertFinanceTransactions(reconciled.rows, retireFingerprints, reconciled.retiredIds)
   return { totalTagged: raw.length, added, flagged, updated, carried }

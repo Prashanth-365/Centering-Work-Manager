@@ -198,7 +198,7 @@ export function AttendanceForm() {
         <Field label="Building" required hint="Add new buildings from the Buildings tab">
           <Combobox
             options={buildings
-              .filter((b) => b.status !== 'Closed' || b.id === buildingId)
+              .filter((b) => (b.status !== 'Cleared' && b.status !== 'Closed') || b.id === buildingId)
               .map((b) => ({ value: b.id, label: buildingName(b, ownersById), sublabel: b.location }))}
             value={buildingId}
             onChange={(v) => {

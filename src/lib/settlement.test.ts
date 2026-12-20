@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildUpiPayUrl, confirmedTransactions, extractVpaFromUpiUri, matchImportedPayment } from './settlement'
+import { assignedSettledTransactions, buildUpiPayUrl, confirmedTransactions, extractVpaFromUpiUri, matchImportedPayment } from './settlement'
 import type { SyncedTransaction } from './types'
 
 const candidate = (overrides: Partial<Parameters<typeof matchImportedPayment>[0]> = {}) => ({
@@ -48,6 +48,20 @@ describe('settlement helpers', () => {
 
   it('filters non-confirmed payments out of calculation inputs, retaining legacy rows', () => {
     expect(confirmedTransactions([txn(), txn({ id: 'confirmed', status: 'confirmed' }), txn({ id: 'legacy', status: undefined })]).map((row) => row.id)).toEqual(['confirmed', 'legacy'])
+  })
+
+  it('selects assigned confirmed and legacy transactions, excluding unsettled, unassigned, and locally deleted rows', () => {
+    const rows = [
+      txn({ id: 'confirmed', source: 'manualCash', status: 'confirmed' }),
+      txn({ id: 'legacy', status: undefined }),
+      txn({ id: 'provisional', status: 'provisional' }),
+      txn({ id: 'failed', status: 'failed' }),
+      txn({ id: 'duplicate', status: 'duplicate' }),
+      txn({ id: 'unassigned', assignmentStatus: 'unassigned', status: 'confirmed' }),
+      txn({ id: 'needs-review', assignmentStatus: 'needsReview', status: 'confirmed' }),
+      txn({ id: 'locally-deleted', locallyDeleted: true, status: 'confirmed' }),
+    ]
+    expect(assignedSettledTransactions(rows).map((row) => row.id)).toEqual(['confirmed', 'legacy'])
   })
 
   it('extracts a bare UPI ID from a UPI payment QR or plain-ID QR', () => {

@@ -13,7 +13,7 @@ export const BUILDING_STATUSES: BuildingStatus[] = [
   'In Progress',
   'On Hold',
   'Completed',
-  'Closed',
+  'Cleared',
 ]
 
 export const MOLD_WORK_STATUSES: MoldWorkStatus[] = [
@@ -21,6 +21,7 @@ export const MOLD_WORK_STATUSES: MoldWorkStatus[] = [
   'In Progress',
   'Completed',
   'Material Removed',
+  'Cleared',
 ]
 export const MOLD_PAYMENT_STATUSES: MoldPaymentStatus[] = [
   'Not Billed',

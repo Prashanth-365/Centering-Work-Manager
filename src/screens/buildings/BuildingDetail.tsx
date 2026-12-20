@@ -1,6 +1,5 @@
 import * as React from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { where } from 'firebase/firestore'
 import {
   CalendarRange,
   CirclePlus,
@@ -25,7 +24,6 @@ import {
   useMolds,
   useOwner,
   useTransactionsForBuilding,
-  useCollectionState,
   useWorkers,
 } from '@/lib/hooks'
 import { deleteBuilding } from '@/lib/repo'
@@ -34,8 +32,6 @@ import { byId, buildingName, computeBuilding, moldOutstanding } from '@/lib/sele
 import { receiptsForMold } from '@/lib/compute/profit'
 import { formatDate } from '@/lib/dates'
 import { money } from '@/lib/format'
-import { PaymentReceiptList } from '@/components/PaymentReceiptList'
-import type { SyncedTransaction } from '@/lib/types'
 
 export function BuildingDetail() {
   const { id } = useParams()
@@ -46,7 +42,6 @@ export function BuildingDetail() {
   const attendance = useAttendanceForBuilding(id)
   const workers = useWorkers()
   const txns = useTransactionsForBuilding(id)
-  const { rows: receiptTransactions, loaded: receiptsLoaded } = useCollectionState<SyncedTransaction>('syncedTransactions', id ? [where('buildingId', '==', id)] : [where('buildingId', '==', '__none__')])
   const workersById = React.useMemo(() => byId(workers), [workers])
 
   if (!building) {
@@ -123,7 +118,9 @@ export function BuildingDetail() {
         <div className="grid grid-cols-2 gap-2.5">
           <Stat label="Running margin" value={<MoneyText value={c.margin} />} sub="Received − labour" />
           <Stat label="Receivable" value={money(c.receivable)} tone={c.receivable > 0 ? 'warning' : 'default'} sub="Billed, unpaid" />
-          <Stat label="Received" value={money(c.revenue)} tone="success" />
+          <Link to={`/payments?tab=completed&category=OwnerReceipt&building=${building.id}`} aria-label="View received owner payments">
+            <Stat label="Received" value={money(c.revenue)} tone="success" className="h-full" />
+          </Link>
           <Stat label="Labour to date" value={money(c.labour)} sub="From attendance" />
         </div>
 
@@ -142,11 +139,6 @@ export function BuildingDetail() {
             </Link>
           </Button>
         </div>
-
-        <section className="space-y-2">
-          <h2 className="px-1 text-sm font-semibold text-muted-foreground">Owner receipts</h2>
-          <PaymentReceiptList transactions={receiptTransactions} locationFor={() => name} loaded={receiptsLoaded} />
-        </section>
 
         {/* Molds */}
         <section className="space-y-2.5">

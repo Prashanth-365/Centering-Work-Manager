@@ -6,7 +6,7 @@ import { defaultSettings } from './defaults'
 import type { Attendance, Building, CategoryMap, FinanceSubcategoryValue, Mold, OtherExpenseType, Owner, Settings, SubCategory, SyncedTransaction, TransactionAlias, Worker } from './types'
 import type { DomainCollection } from './firestoreTypes'
 import { getAssignedFinancePage } from './repo'
-import { confirmedTransactions, pendingOnlineTransactions } from './settlement'
+import { assignedSettledTransactions, pendingOnlineTransactions } from './settlement'
 
 export function useCollectionState<T>(name: DomainCollection, constraints: Parameters<typeof accountQuery>[1] = [], fallback: T[] = []) {
   const [rows, setRows] = React.useState<T[]>([])
@@ -161,7 +161,7 @@ export function useAllAttendance() {
 }
 
 export function useTransactions() {
-  return confirmedTransactions(useCollection<SyncedTransaction>('syncedTransactions', [orderBy('date', 'desc')]))
+  return assignedSettledTransactions(useCollection<SyncedTransaction>('syncedTransactions', [orderBy('date', 'desc')]))
 }
 
 export function useAllTransactions() {
@@ -170,11 +170,11 @@ export function useAllTransactions() {
 
 export function useReviewQueue() {
   return useCollection<SyncedTransaction>('syncedTransactions', [where('assignmentStatus', 'in', ['unassigned', 'needsReview'])])
-    .filter((txn) => txn.status !== 'duplicate')
+    .filter((txn) => txn.status !== 'duplicate' && !txn.locallyDeleted)
 }
 
 export function useTransactionsForWorker(workerId?: string) {
-  return confirmedTransactions(useCollection<SyncedTransaction>('syncedTransactions', workerId ? [where('workerId', '==', workerId)] : [where('workerId', '==', '__none__')]))
+  return assignedSettledTransactions(useCollection<SyncedTransaction>('syncedTransactions', workerId ? [where('workerId', '==', workerId)] : [where('workerId', '==', '__none__')]))
 }
 
 export function usePendingPayments(workerId?: string) {
@@ -188,7 +188,7 @@ export function useDuplicatePayments() {
 }
 
 export function useTransactionsForBuilding(buildingId?: string) {
-  return confirmedTransactions(useCollection<SyncedTransaction>('syncedTransactions', buildingId ? [where('buildingId', '==', buildingId)] : [where('buildingId', '==', '__none__')]))
+  return assignedSettledTransactions(useCollection<SyncedTransaction>('syncedTransactions', buildingId ? [where('buildingId', '==', buildingId)] : [where('buildingId', '==', '__none__')]))
 }
 
 export function useOtherExpenseTypes() {

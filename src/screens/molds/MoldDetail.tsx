@@ -13,19 +13,18 @@ import {
   useMold,
   useOwner,
   useTransactionsForBuilding,
-  useCollectionState,
   useWorkers,
 } from '@/lib/hooks'
 import { updateMold, deleteMold } from '@/lib/repo'
 import { receiptsForMold } from '@/lib/compute/profit'
-import { moldDatesForStatusChange } from '@/lib/compute/status'
 import { byId, buildingName, moldOutstanding } from '@/lib/select'
 import { formatDate, todayISO } from '@/lib/dates'
 import { days, money } from '@/lib/format'
 import type { MoldWorkStatus } from '@/lib/types'
-import { PaymentReceiptList } from '@/components/PaymentReceiptList'
-import type { SyncedTransaction } from '@/lib/types'
-import { where } from 'firebase/firestore'
+import { moldStatusFromDates, validateMoldDates } from '@/lib/lifecycle'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { toast } from '@/lib/toast'
 
 export function MoldDetail() {
   const { id } = useParams()
@@ -33,12 +32,13 @@ export function MoldDetail() {
   const building = useBuilding(mold?.buildingId)
   const owner = useOwner(building?.ownerId)
   const txns = useTransactionsForBuilding(mold?.buildingId)
-  const { rows: receiptTransactions, loaded: receiptsLoaded } = useCollectionState<SyncedTransaction>('syncedTransactions', mold?.buildingId ? [where('buildingId', '==', mold.buildingId)] : [where('buildingId', '==', '__none__')])
   const attendanceAll = useAttendanceForBuilding(mold?.buildingId)
   const workers = useWorkers()
   const workersById = React.useMemo(() => byId(workers), [workers])
 
   const navigate = useNavigate()
+  const [milestone, setMilestone] = React.useState<'startDate' | 'completedDate' | 'removedDate' | null>(null)
+  const [milestoneDate, setMilestoneDate] = React.useState(todayISO())
 
   if (!mold) return <PageHeader title="Floor" back />
 
@@ -50,18 +50,26 @@ export function MoldDetail() {
 
   // Advance the work status and stamp its date (today when empty) so the change
   // survives the midnight auto-advance.
-  function advanceTo(next: MoldWorkStatus) {
-    if (!mold) return
-    const patch = moldDatesForStatusChange(
-      next,
-      {
-        startDate: mold.startDate,
-        completedDate: mold.completedDate,
-        removedDate: mold.removedDate,
-      },
-      todayISO(),
-    )
-    void updateMold(mold.id, { workStatus: next, ...patch })
+  function promptMilestone(next: 'startDate' | 'completedDate' | 'removedDate') {
+    setMilestone(next)
+    setMilestoneDate(todayISO())
+  }
+
+  async function confirmMilestone() {
+    if (!milestone || !mold) return
+    const dates = {
+      startDate: milestone === 'startDate' ? milestoneDate : mold.startDate,
+      completedDate: milestone === 'completedDate' ? milestoneDate : mold.completedDate,
+      removedDate: milestone === 'removedDate' ? milestoneDate : mold.removedDate,
+    }
+    const error = validateMoldDates(dates)
+    if (error) { toast.error(error); return }
+    try {
+      await updateMold(mold.id, { ...dates, workStatus: moldStatusFromDates(dates.startDate, dates.completedDate, dates.removedDate, entries.length > 0) })
+      setMilestone(null)
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : 'Could not update floor date.')
+    }
   }
 
   return (
@@ -78,10 +86,6 @@ export function MoldDetail() {
               </Link>
             </Button>
 
-        <section className="space-y-2">
-          <h2 className="px-1 text-sm font-semibold text-muted-foreground">Owner receipts on this floor</h2>
-          <PaymentReceiptList transactions={receiptTransactions.filter((transaction) => transaction.moldId === mold.id)} locationFor={() => `${buildingName(building, byId(owner ? [owner] : []))} · ${mold.floorName}`} loaded={receiptsLoaded} />
-        </section>
             <Button asChild variant="ghost" size="icon">
               <Link to={`/molds/${mold.id}/edit`} aria-label="Edit">
                 <Pencil className="size-5" />
@@ -116,7 +120,9 @@ export function MoldDetail() {
 
         <div className="grid grid-cols-3 gap-2.5">
           <Stat label="Bill" value={money(mold.billAmount ?? 0)} />
-          <Stat label="Received" value={money(received)} tone="success" />
+          <Link to={`/payments?tab=completed&category=OwnerReceipt&building=${mold.buildingId}&mold=${mold.id}`} aria-label="View received owner payments for this floor">
+            <Stat label="Received" value={money(received)} tone="success" className="h-full" />
+          </Link>
           <Stat label="Outstanding" value={money(outstanding)} tone={outstanding > 0 ? 'danger' : 'default'} />
         </div>
 
@@ -126,21 +132,29 @@ export function MoldDetail() {
             manual button. */}
         <div className="flex flex-wrap gap-2">
           {mold.workStatus === 'Not Started' && (
-            <Button variant="secondary" size="sm" onClick={() => advanceTo('In Progress')}>
+            <Button variant="secondary" size="sm" onClick={() => promptMilestone('startDate')}>
               Start work
             </Button>
           )}
           {mold.workStatus === 'In Progress' && (
-            <Button variant="secondary" size="sm" onClick={() => advanceTo('Completed')}>
+            <Button variant="secondary" size="sm" onClick={() => mold.startDate ? promptMilestone('completedDate') : toast.error('Set a start date before marking cast.')}>
               Mark cast
             </Button>
           )}
           {mold.workStatus === 'Completed' && (
-            <Button variant="secondary" size="sm" onClick={() => advanceTo('Material Removed')}>
+            <Button variant="secondary" size="sm" onClick={() => mold.completedDate ? promptMilestone('removedDate') : toast.error('Set a cast date before marking removed.')}>
               Mark removed
             </Button>
           )}
         </div>
+
+        <Dialog open={milestone !== null} onOpenChange={(open) => { if (!open) setMilestone(null) }}>
+          <DialogContent>
+            <DialogHeader><DialogTitle>{milestone === 'startDate' ? 'Start work' : milestone === 'completedDate' ? 'Mark cast' : 'Mark removed'}</DialogTitle></DialogHeader>
+            <label className="text-sm text-muted-foreground">Date<Input type="date" value={milestoneDate} onChange={(event) => setMilestoneDate(event.target.value)} className="mt-1" /></label>
+            <DialogFooter><Button type="button" variant="outline" onClick={() => setMilestone(null)}>Cancel</Button><Button type="button" onClick={() => void confirmMilestone()}>Confirm</Button></DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         {mold.billPdfLink && (
           <Button asChild variant="outline" className="w-full">

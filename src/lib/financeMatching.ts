@@ -44,7 +44,7 @@ export function suggestFinanceAssignment(txn: SyncedTransaction, entities: Finan
     if (ownerIds.length !== 1) return { confidence: 'none', reason: ownerIds.length ? 'More than one owner matches.' : 'No exact owner match.' }
     const owner = entities.owners.find((candidate) => candidate.id === ownerIds[0])
     if (!owner) return { confidence: 'none', reason: 'The matched owner is no longer available.' }
-    const ownerBuildings = entities.buildings.filter((building) => building.ownerId === owner.id && building.status !== 'Completed' && building.status !== 'Closed')
+    const ownerBuildings = entities.buildings.filter((building) => building.ownerId === owner.id && building.status !== 'Completed' && building.status !== 'Cleared' && building.status !== 'Closed')
     const singleFloor = ownerBuildings.filter((building) => entities.molds.filter((mold) => mold.buildingId === building.id).length === 1)
     if (singleFloor.length !== 1) return { confidence: 'none', reason: 'Owner receipt needs exactly one eligible single-floor building.' }
     const building = singleFloor[0]

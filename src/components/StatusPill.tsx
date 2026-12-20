@@ -9,6 +9,7 @@ const BUILDING: Record<BuildingStatus, Variant> = {
   'In Progress': 'default',
   'On Hold': 'warning',
   Completed: 'success',
+  Cleared: 'secondary',
   Closed: 'secondary',
 }
 
@@ -17,6 +18,7 @@ const WORK: Record<MoldWorkStatus, Variant> = {
   'In Progress': 'default',
   Completed: 'success',
   'Material Removed': 'secondary',
+  Cleared: 'secondary',
 }
 
 const PAY: Record<MoldPaymentStatus, Variant> = {

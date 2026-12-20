@@ -18,12 +18,11 @@ import {
 } from '@/components/ui/select'
 import { useBuilding, useOwners } from '@/lib/hooks'
 import { createBuilding, deleteBuilding, quickCreateOwner, updateBuilding } from '@/lib/repo'
-import { buildingDatesForStatusChange } from '@/lib/compute/status'
 import { byId, buildingName } from '@/lib/select'
-import { formatDate } from '@/lib/dates'
 import { BUILDING_STATUSES } from '@/lib/constants'
 import type { BuildingStatus } from '@/lib/types'
 import { toast } from '@/lib/toast'
+import { todayISO } from '@/lib/dates'
 
 export function BuildingForm() {
   const { id } = useParams()
@@ -52,8 +51,8 @@ export function BuildingForm() {
       setLocation(existing.location ?? '')
       setRate(existing.ratePerSqft != null ? String(existing.ratePerSqft) : '')
       setStatus(existing.status)
-      setStartDate(existing.startDate ?? '')
-      setEndDate(existing.endDate ?? '')
+      setStartDate(existing.startDateOverride ?? '')
+      setEndDate(existing.endDateOverride ?? '')
       setNotes(existing.notes ?? '')
       setPhoto(existing.photoThumb)
     }
@@ -69,8 +68,7 @@ export function BuildingForm() {
    */
   function applyStatus(next: BuildingStatus) {
     setStatus(next)
-    const patch = buildingDatesForStatusChange(next, { endDate: endDate || undefined })
-    if ('endDate' in patch) setEndDate(patch.endDate ?? '')
+    if (next === 'Completed' && !endDate) setEndDate(todayISO())
   }
 
   async function submit(e: React.FormEvent) {
@@ -90,8 +88,8 @@ export function BuildingForm() {
         location: location.trim(),
         ratePerSqft: rate ? Number(rate) : undefined,
         status,
-        startDate: startDate || undefined,
-        endDate: endDate || undefined,
+        startDateOverride: startDate || undefined,
+        endDateOverride: endDate || undefined,
         notes: notes.trim() || undefined,
         photoThumb: photo,
       }
@@ -188,15 +186,11 @@ export function BuildingForm() {
       </Field>
 
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Start date" hint="Auto from first mold to start">
-          <div className="flex h-11 items-center rounded-lg border border-dashed border-input bg-muted/40 px-3 text-base text-muted-foreground">
-            {formatDate(startDate)}
-          </div>
+        <Field label="Start date override" hint="Leave blank to derive from the earliest floor start date">
+          {(fid) => <Input id={fid} type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} />}
         </Field>
-        <Field label="End date" hint="Auto when all molds removed / Completed">
-          <div className="flex h-11 items-center rounded-lg border border-dashed border-input bg-muted/40 px-3 text-base text-muted-foreground">
-            {formatDate(endDate)}
-          </div>
+        <Field label="End date override" hint="Leave blank until all receivables are cleared">
+          {(fid) => <Input id={fid} type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} />}
         </Field>
       </div>
 

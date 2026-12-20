@@ -8,19 +8,10 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { useAllMolds, useBuilding, useMold, useOwner } from '@/lib/hooks'
 import { createMold, deleteMold, updateMold } from '@/lib/repo'
-import { moldDatesForStatusChange } from '@/lib/compute/status'
 import { byId, buildingName } from '@/lib/select'
-import { MOLD_WORK_STATUSES } from '@/lib/constants'
-import type { MoldWorkStatus } from '@/lib/types'
+import { moldStatusFromDates, validateMoldDates } from '@/lib/lifecycle'
 
 const FLOOR_SUGGESTIONS = [
   'Ground Floor',
@@ -45,7 +36,6 @@ export function MoldForm() {
   const [sqft, setSqft] = React.useState('')
   const [billAmount, setBillAmount] = React.useState('')
   const [billPdfLink, setBillPdfLink] = React.useState('')
-  const [workStatus, setWorkStatus] = React.useState<MoldWorkStatus>('Not Started')
   const [startDate, setStartDate] = React.useState('')
   const [completedDate, setCompletedDate] = React.useState('')
   const [removedDate, setRemovedDate] = React.useState('')
@@ -63,7 +53,6 @@ export function MoldForm() {
       setSqft(existing.sqft != null ? String(existing.sqft) : '')
       setBillAmount(existing.billAmount != null ? String(existing.billAmount) : '')
       setBillPdfLink(existing.billPdfLink ?? '')
-      setWorkStatus(existing.workStatus)
       setStartDate(existing.startDate ?? '')
       setCompletedDate(existing.completedDate ?? '')
       setRemovedDate(existing.removedDate ?? '')
@@ -81,19 +70,6 @@ export function MoldForm() {
     return [...names].map((n) => ({ value: n, label: n }))
   }, [allMolds, floorName])
 
-  /** Work status → date as the user picks (sets today when empty; clears on reset). */
-  function applyWorkStatus(next: MoldWorkStatus) {
-    setWorkStatus(next)
-    const patch = moldDatesForStatusChange(next, {
-      startDate: startDate || undefined,
-      completedDate: completedDate || undefined,
-      removedDate: removedDate || undefined,
-    })
-    if ('startDate' in patch) setStartDate(patch.startDate ?? '')
-    if ('completedDate' in patch) setCompletedDate(patch.completedDate ?? '')
-    if ('removedDate' in patch) setRemovedDate(patch.removedDate ?? '')
-  }
-
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     if (!floorName.trim()) {
@@ -101,6 +77,10 @@ export function MoldForm() {
       return
     }
     if (!buildingId) return
+    const dates = { startDate: startDate || undefined, completedDate: completedDate || undefined, removedDate: removedDate || undefined }
+    const dateError = validateMoldDates(dates)
+    if (dateError) { setError(dateError); return }
+    const derivedStatus = moldStatusFromDates(dates.startDate, dates.completedDate, dates.removedDate)
     setSaving(true)
     // Payment status is NOT set here — it auto-derives from bill + owner receipts.
     const data = {
@@ -108,10 +88,8 @@ export function MoldForm() {
       sqft: sqft ? Number(sqft) : undefined,
       billAmount: billAmount ? Number(billAmount) : undefined,
       billPdfLink: billPdfLink.trim() || undefined,
-      workStatus,
-      startDate: startDate || undefined,
-      completedDate: completedDate || undefined,
-      removedDate: removedDate || undefined,
+      workStatus: derivedStatus,
+      ...dates,
       notes: notes.trim() || undefined,
       ...(order.trim() ? { order: Number(order) } : {}),
     }
@@ -172,19 +150,10 @@ export function MoldForm() {
         </Field>
       </div>
 
-      <Field label="Work status" hint="Auto-advances from the dates below">
-        <Select value={workStatus} onValueChange={(v) => applyWorkStatus(v as MoldWorkStatus)}>
-          <SelectTrigger>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {MOLD_WORK_STATUSES.map((s) => (
-              <SelectItem key={s} value={s}>
-                {s}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+      <Field label="Work status" hint="Derived from dates; Cleared when the bill is fully paid">
+        <div className="flex h-11 items-center rounded-lg border border-dashed border-input bg-muted/40 px-3 text-base text-muted-foreground">
+          {moldStatusFromDates(startDate || undefined, completedDate || undefined, removedDate || undefined)}
+        </div>
       </Field>
 
       <div className="grid grid-cols-3 gap-3">

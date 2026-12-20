@@ -9,9 +9,10 @@ export type BuildingStatus =
   | 'In Progress'
   | 'On Hold'
   | 'Completed' // work done
-  | 'Closed' // work done AND fully paid
+  | 'Cleared' // work done AND fully paid
+  | 'Closed' // @deprecated legacy value retained for existing status consumers
 
-export type MoldWorkStatus = 'Not Started' | 'In Progress' | 'Completed' | 'Material Removed'
+export type MoldWorkStatus = 'Not Started' | 'In Progress' | 'Completed' | 'Material Removed' | 'Cleared'
 export type MoldPaymentStatus = 'Not Billed' | 'Billed' | 'Partly Paid' | 'Paid'
 
 export type WorkerType = 'Helper' | 'Carpenter' | 'Outsider'
@@ -85,11 +86,12 @@ export interface Building extends Partial<AuditFields> {
   accountId?: string
   ownerId?: string
   location?: string
-  /** DERIVED from molds (read-only) — min mold startDate. Recomputed by autoAdvance. */
+  /** Derived from the earliest mold start date unless manually overridden. */
   startDate?: string
-  /** DERIVED from molds (read-only) — max mold removedDate when all molds are
-   * Material Removed, or today when the building is manually Completed. */
+  /** Set to the final qualifying receipt date when the building is cleared, unless overridden. */
   endDate?: string
+  startDateOverride?: string
+  endDateOverride?: string
   ratePerSqft?: number
   status: BuildingStatus
   photoThumb?: Blob
@@ -273,13 +275,17 @@ export interface SyncedTransaction extends Partial<AuditFields> {
   financeSubcategory?: string
   date: string
   dateTime?: number // original unix timestamp from the txn app, when available
+  dateOverride?: string
   amount: number
+  amountOverride?: number
+  locallyDeleted?: boolean
   direction: TxnDirection
   txnType?: TxnDirection // raw debit/credit as read from the source
   subCategory: SubCategory | string // our mapped type
   typeName?: string // the raw source sub-category name (pre-mapping)
   importFingerprint?: string // secondary identity signal for dedupe / assignment carry-over
   description?: string
+  descriptionOverride?: string
   /** Tags from the finance app export (array of strings, any order).
    * Used for auto-matching entities (worker/owner/building) in the review popup. */
   tags?: string[]

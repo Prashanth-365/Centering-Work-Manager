@@ -73,7 +73,7 @@ export function computeBuilding(
   const unpaidDoneAmount = molds
     .filter(
       (m) =>
-        (m.workStatus === 'Completed' || m.workStatus === 'Material Removed') &&
+        (m.workStatus === 'Completed' || m.workStatus === 'Material Removed' || m.workStatus === 'Cleared') &&
         m.paymentStatus !== 'Paid',
     )
     .reduce((s, m) => s + moldOutstanding(m, txns), 0)

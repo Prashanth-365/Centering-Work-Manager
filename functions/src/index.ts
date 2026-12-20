@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { getAuth } from 'firebase-admin/auth'
 import { initializeApp } from 'firebase-admin/app'
-import { FieldPath, FieldValue, getFirestore, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore'
+import { FieldPath, FieldValue, getFirestore, type DocumentReference, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore'
 import { HttpsError, onCall } from 'firebase-functions/v2/https'
+import { onDocumentWritten } from 'firebase-functions/v2/firestore'
 import { onSchedule } from 'firebase-functions/v2/scheduler'
 import { setGlobalOptions } from 'firebase-functions/v2'
 import { requirePermission, requireRole, type Level, type Role, type Section } from './authz.js'
@@ -580,6 +581,134 @@ export const listAttendanceSubmissions = onCall({ enforceAppCheck: true }, async
   return { submissions }
 })
 
+async function reconcileLifecycleForBuilding(accountId: string, buildingId: string): Promise<void> {
+  const buildingRef = db.doc(`accounts/${accountId}/buildings/${buildingId}`)
+  const [building, molds, attendance, transactions] = await Promise.all([
+    buildingRef.get(),
+    readAllPages(db.collection(`accounts/${accountId}/molds`).where('buildingId', '==', buildingId)),
+    readAllPages(db.collection(`accounts/${accountId}/attendance`).where('buildingId', '==', buildingId)),
+    readAllPages(db.collection(`accounts/${accountId}/syncedTransactions`).where('subCategory', '==', 'OwnerReceipt')),
+  ])
+  if (!building.exists || building.get('deletedAt') != null) return
+  const activeMolds = molds.filter((row) => row.get('accountId') === accountId && row.get('deletedAt') == null)
+  const activeAttendance = attendance.filter((row) => row.get('accountId') === accountId && row.get('deletedAt') == null)
+  const activeTransactions = transactions.filter((row) => row.get('accountId') === accountId && row.get('buildingId') === buildingId && row.get('deletedAt') == null)
+
+  const startsByMold = new Map<string, string>()
+  const attendanceByMold = new Map<string, string[]>()
+  for (const row of activeAttendance) {
+    const moldId = row.get('moldId'), date = row.get('date')
+    if (typeof moldId !== 'string' || typeof date !== 'string') continue
+    const dates = attendanceByMold.get(moldId) ?? []
+    dates.push(date)
+    attendanceByMold.set(moldId, dates)
+  }
+  const receiptsByMold = new Map<string, number>()
+  const receiptDates: string[] = []
+  for (const transaction of activeTransactions) {
+    if (transaction.get('assignmentStatus') !== 'assigned') continue
+    if (transaction.get('locallyDeleted') === true) continue
+    const settlementStatus = transaction.get('status')
+    if (settlementStatus != null && settlementStatus !== 'confirmed') continue
+    const moldId = transaction.get('moldId')
+    if (typeof moldId === 'string') receiptsByMold.set(moldId, (receiptsByMold.get(moldId) ?? 0) + Number(transaction.get('amount') || 0))
+    const date = transaction.get('date')
+    if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) receiptDates.push(date)
+  }
+
+  const writes: { ref: DocumentReference; data: Record<string, unknown> }[] = []
+  const workStatuses: string[] = []
+  const billedMolds = activeMolds.filter((mold) => Number(mold.get('billAmount') || 0) > 0)
+  let allPaid = billedMolds.length > 0
+  for (const mold of activeMolds) {
+    const existingStart = mold.get('startDate') as string | undefined
+    const dates = attendanceByMold.get(mold.id) ?? []
+    const startDate = existingStart ?? dates.sort()[0]
+    if (startDate) startsByMold.set(mold.id, startDate)
+    const billAmount = Number(mold.get('billAmount') || 0)
+    const received = receiptsByMold.get(mold.id) ?? 0
+    const paymentStatus = !billAmount ? 'Not Billed' : received <= 0 ? 'Billed' : received < billAmount ? 'Partly Paid' : 'Paid'
+    const completedDate = mold.get('completedDate') as string | undefined
+    const removedDate = mold.get('removedDate') as string | undefined
+    const workStatus = billAmount > 0 && received >= billAmount ? 'Cleared'
+      : removedDate ? 'Material Removed'
+        : completedDate ? 'Completed'
+          : startDate || dates.length ? 'In Progress' : 'Not Started'
+    workStatuses.push(workStatus)
+    if (billAmount > 0 && received < billAmount) allPaid = false
+    const patch: Record<string, unknown> = {}
+    if (!existingStart && startDate) patch.startDate = startDate
+    if (mold.get('paymentStatus') !== paymentStatus) patch.paymentStatus = paymentStatus
+    if (mold.get('workStatus') !== workStatus) patch.workStatus = workStatus
+    if (Object.keys(patch).length) writes.push({ ref: mold.ref, data: patch })
+  }
+
+  const currentStatus = building.get('status') as string
+  const rollup = !workStatuses.length || workStatuses.every((status) => status === 'Not Started') ? 'Yet to Start'
+    : workStatuses.every((status) => ['Completed', 'Material Removed', 'Cleared'].includes(status)) ? 'On Hold' : 'In Progress'
+  const nextStatus = allPaid && ['Completed', 'Cleared', 'Closed'].includes(currentStatus) ? 'Cleared'
+    : currentStatus === 'Completed' ? 'Completed' : rollup
+  const isCleared = nextStatus === 'Cleared'
+  const startOverride = building.get('startDateOverride') as string | undefined
+  const endOverride = building.get('endDateOverride') as string | undefined
+  const nextStartDate = (isCleared ? undefined : startOverride) ?? [...startsByMold.values()].sort()[0]
+  const nextEndDate = isCleared ? receiptDates.sort().at(-1) : endOverride
+  const buildingPatch: Record<string, unknown> = {}
+  if (nextStatus !== currentStatus) buildingPatch.status = nextStatus
+  if (building.get('startDate') !== nextStartDate) buildingPatch.startDate = nextStartDate ?? FieldValue.delete()
+  if (building.get('endDate') !== nextEndDate) buildingPatch.endDate = nextEndDate ?? FieldValue.delete()
+  if (isCleared && startOverride !== undefined) buildingPatch.startDateOverride = FieldValue.delete()
+  if (isCleared && endOverride !== undefined) buildingPatch.endDateOverride = FieldValue.delete()
+  if (Object.keys(buildingPatch).length) writes.push({ ref: buildingRef, data: buildingPatch })
+
+  for (let offset = 0; offset < writes.length; offset += 450) {
+    const batch = db.batch()
+    for (const write of writes.slice(offset, offset + 450)) {
+      batch.update(write.ref, { ...write.data, updatedAt: FieldValue.serverTimestamp(), updatedBy: 'system:lifecycle' })
+    }
+    await batch.commit()
+  }
+}
+
+export const reconcileLifecycleOnTransactionWrite = onDocumentWritten(
+  'accounts/{accountId}/syncedTransactions/{transactionId}',
+  async (event) => {
+    const buildingIds = new Set<string>()
+    for (const snapshot of [event.data?.before, event.data?.after]) {
+      if (!snapshot?.exists || snapshot.get('deletedAt') != null || snapshot.get('subCategory') !== 'OwnerReceipt') continue
+      const buildingId = snapshot.get('buildingId')
+      if (typeof buildingId === 'string') buildingIds.add(buildingId)
+    }
+    for (const buildingId of buildingIds) await reconcileLifecycleForBuilding(event.params.accountId, buildingId)
+  },
+)
+
+export const reconcileLifecycleOnAttendanceWrite = onDocumentWritten(
+  'accounts/{accountId}/attendance/{attendanceId}',
+  async (event) => {
+    const buildingIds = new Set<string>()
+    for (const snapshot of [event.data?.before, event.data?.after]) {
+      if (!snapshot?.exists || snapshot.get('deletedAt') != null) continue
+      const buildingId = snapshot.get('buildingId')
+      if (typeof buildingId === 'string') buildingIds.add(buildingId)
+    }
+    for (const buildingId of buildingIds) await reconcileLifecycleForBuilding(event.params.accountId, buildingId)
+  },
+)
+
+export const reconcileLifecycleOnMoldWrite = onDocumentWritten(
+  'accounts/{accountId}/molds/{moldId}',
+  async (event) => {
+    const buildingIds = new Set<string>()
+    for (const snapshot of [event.data?.before, event.data?.after]) {
+      if (!snapshot?.exists || snapshot.get('deletedAt') != null) continue
+      const buildingId = snapshot.get('buildingId')
+      if (typeof buildingId === 'string') buildingIds.add(buildingId)
+    }
+    for (const buildingId of buildingIds) await reconcileLifecycleForBuilding(event.params.accountId, buildingId)
+  },
+)
+
 export const reviewAttendanceSubmission = onCall({ enforceAppCheck: true }, async (request) => {
   const { accountId, submissionId, decision } = request.data ?? {}
   if (typeof accountId !== 'string' || accountId.includes('/') || accountId.includes('\\')) throw new HttpsError('invalid-argument', 'A valid account is required.')
@@ -587,6 +716,7 @@ export const reviewAttendanceSubmission = onCall({ enforceAppCheck: true }, asyn
   if (decision !== 'approve' && decision !== 'reject') throw new HttpsError('invalid-argument', 'Choose approve or reject.')
   await requireRole(request, accountId, ['admin'])
   const submissionRef = db.doc(`accounts/${accountId}/attendanceSubmissions/${submissionId}`)
+  let approvedBuildingId: string | undefined
 
   await db.runTransaction(async (transaction) => {
     const submission = await transaction.get(submissionRef)
@@ -647,7 +777,9 @@ export const reviewAttendanceSubmission = onCall({ enforceAppCheck: true }, asyn
       status: 'approved', attendanceId, reviewedBy: request.auth!.uid,
       reviewedAt: now, updatedAt: now,
     })
+    approvedBuildingId = buildingId
   })
+  if (decision === 'approve' && approvedBuildingId) await reconcileLifecycleForBuilding(accountId, approvedBuildingId)
   return { submissionId, decision }
 })
 
@@ -694,9 +826,24 @@ export const scheduledLifecycleReconciliation = onSchedule({
       if (startDate || attendanceStart) startDatesByMold.set(mold.id, startDate || attendanceStart!)
     }
     const receiptsByMold = new Map<string, number>()
+    const receiptDatesByBuilding = new Map<string, string[]>()
     for (const transaction of transactions) {
+      if (transaction.get('assignmentStatus') !== 'assigned') continue
+      if (transaction.get('locallyDeleted') === true) continue
+      const settlementStatus = transaction.get('status')
+      if (settlementStatus != null && settlementStatus !== 'confirmed') continue
+      const buildingId = transaction.get('buildingId')
+      const date = transaction.get('date')
+      const amount = Number(transaction.get('amount') || 0)
+      if (typeof buildingId === 'string') {
+        if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+          const dates = receiptDatesByBuilding.get(buildingId) ?? []
+          dates.push(date)
+          receiptDatesByBuilding.set(buildingId, dates)
+        }
+      }
       const moldId = transaction.get('moldId')
-      if (typeof moldId === 'string') receiptsByMold.set(moldId, (receiptsByMold.get(moldId) ?? 0) + Number(transaction.get('amount') || 0))
+      if (typeof moldId === 'string') receiptsByMold.set(moldId, (receiptsByMold.get(moldId) ?? 0) + amount)
     }
     let batch = db.batch()
     let writes = 0
@@ -711,11 +858,12 @@ export const scheduledLifecycleReconciliation = onSchedule({
       const startDate = startDatesByMold.get(mold.id)
       const completedDate = mold.get('completedDate') as string | undefined
       const removedDate = mold.get('removedDate') as string | undefined
-      const nextWorkStatus = removedDate && removedDate <= today ? 'Material Removed'
-        : completedDate && completedDate <= today ? 'Completed'
-          : startDate && startDate <= today ? 'In Progress' : 'Not Started'
       const billAmount = Number(mold.get('billAmount') || 0)
       const received = receiptsByMold.get(mold.id) ?? 0
+      const nextWorkStatus = (billAmount > 0 && received >= billAmount) ? 'Cleared'
+        : removedDate ? 'Material Removed'
+        : completedDate ? 'Completed'
+          : startDate ? 'In Progress' : 'Not Started'
       const nextPaymentStatus = !billAmount ? 'Not Billed' : received <= 0 ? 'Billed' : received < billAmount ? 'Partly Paid' : 'Paid'
       const patch: Record<string, unknown> = {}
       if (!mold.get('startDate') && startDate) patch.startDate = startDate
@@ -733,35 +881,37 @@ export const scheduledLifecycleReconciliation = onSchedule({
         const startDate = startDatesByMold.get(mold.id)
         const completedDate = mold.get('completedDate') as string | undefined
         const removedDate = mold.get('removedDate') as string | undefined
-        return removedDate && removedDate <= today ? 'Material Removed'
-          : completedDate && completedDate <= today ? 'Completed'
-            : startDate && startDate <= today ? 'In Progress' : 'Not Started'
+        const billAmount = Number(mold.get('billAmount') || 0)
+        const received = receiptsByMold.get(mold.id) ?? 0
+        return billAmount > 0 && received >= billAmount ? 'Cleared'
+          : removedDate ? 'Material Removed'
+          : completedDate ? 'Completed'
+            : startDate ? 'In Progress' : 'Not Started'
       })
       const currentStatus = building.get('status') as string
       let nextStatus = currentStatus
-      if (currentStatus !== 'Completed' && currentStatus !== 'Closed') {
-        const rollup = work.length === 0 || work.every((status) => status === 'Not Started') ? 'Yet to Start'
-          : work.some((status) => status === 'In Progress') ? 'In Progress' : 'On Hold'
-        if (currentStatus !== 'On Hold' || rollup === 'In Progress') nextStatus = rollup
-      }
+      const rollup = work.length === 0 || work.every((status) => status === 'Not Started') ? 'Yet to Start'
+        : work.every((status) => ['Completed', 'Material Removed', 'Cleared'].includes(status)) ? 'On Hold' : 'In Progress'
+      if (currentStatus !== 'Completed' && currentStatus !== 'Cleared' && currentStatus !== 'Closed') nextStatus = rollup
       const startDates = molds.map((mold) => startDatesByMold.get(mold.id)).filter((value): value is string => !!value)
       const nextStartDate = startDates.length ? startDates.sort()[0] : undefined
-      const allRemoved = molds.length > 0 && work.every((status) => status === 'Material Removed')
-      const removedDates = molds.map((mold) => mold.get('removedDate')).filter((value): value is string => typeof value === 'string' && !!value)
-      const derivedEndDate = allRemoved && removedDates.length ? removedDates.sort().at(-1) : undefined
-      const existingEndDate = building.get('endDate') as string | undefined
-      const nextEndDate = (currentStatus === 'Completed' || currentStatus === 'Closed') && existingEndDate
-        ? existingEndDate
-        : derivedEndDate
-      const allPaid = molds.length > 0 && molds.every((mold) => {
-        const amount = Number(mold.get('billAmount') || 0)
-        return amount > 0 && (receiptsByMold.get(mold.id) ?? 0) >= amount
-      })
-      if (nextStatus === 'Completed' && allPaid) nextStatus = 'Closed'
+      const billedMolds = molds.filter((mold) => Number(mold.get('billAmount') || 0) > 0)
+      const allPaid = billedMolds.length > 0 && billedMolds.every((mold) => (receiptsByMold.get(mold.id) ?? 0) >= Number(mold.get('billAmount') || 0))
+      if (allPaid && (currentStatus === 'Completed' || currentStatus === 'Cleared' || currentStatus === 'Closed')) nextStatus = 'Cleared'
+      else if (currentStatus === 'Cleared' || currentStatus === 'Closed') nextStatus = rollup
+      const receiptDates = receiptDatesByBuilding.get(building.id) ?? []
+      const clearedAt = allPaid && receiptDates.length ? receiptDates.sort().at(-1) : undefined
+      const startOverride = building.get('startDateOverride') as string | undefined
+      const endOverride = building.get('endDateOverride') as string | undefined
+      const isCleared = nextStatus === 'Cleared'
+      const effectiveStartDate = isCleared ? nextStartDate : startOverride ?? nextStartDate
+      const effectiveEndDate = isCleared ? clearedAt : endOverride
       const patch: Record<string, unknown> = {}
       if (nextStatus !== currentStatus) patch.status = nextStatus
-      if (building.get('startDate') !== nextStartDate) patch.startDate = nextStartDate ?? FieldValue.delete()
-      if (building.get('endDate') !== nextEndDate) patch.endDate = nextEndDate ?? FieldValue.delete()
+      if (building.get('startDate') !== effectiveStartDate) patch.startDate = effectiveStartDate ?? FieldValue.delete()
+      if (building.get('endDate') !== effectiveEndDate) patch.endDate = effectiveEndDate ?? FieldValue.delete()
+      if (isCleared && startOverride !== undefined) patch.startDateOverride = FieldValue.delete()
+      if (isCleared && endOverride !== undefined) patch.endDateOverride = FieldValue.delete()
       if (Object.keys(patch).length) {
         batch.update(building.ref, { ...patch, updatedAt: FieldValue.serverTimestamp(), updatedBy: 'system:lifecycle' })
         writes++
