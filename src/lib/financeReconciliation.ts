@@ -40,6 +40,7 @@ export function reconcileImportedRows(imported: SyncedTransaction[], inApp: Sync
   const retiredIds = new Set<string>()
   const updates: SyncedTransaction[] = []
   for (const original of imported) {
+    if (original.splitRole === 'source') continue
     if (original.source !== 'financeImport' || original.direction !== 'debit' || original.reconciliationReviewedSeparate) continue
     if (original.status === 'duplicate' && original.reconciliationCandidateIds?.length) {
       const bank: ReconciliationBankTxn = { ...original, category: String(original.subCategory), entityId: resolveImportedEntityId(original, context), source: 'financeImport' }

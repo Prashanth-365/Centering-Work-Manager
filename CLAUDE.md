@@ -19,8 +19,8 @@ The app supports an admin account owner and tenant-scoped membership roles.
 - **React + Vite + TypeScript**, **Tailwind** + a hand-rolled **shadcn/ui-style** kit
   (Radix primitives in `src/components/ui/`). Routing is `BrowserRouter` + `<Routes>`.
 - **Firebase Authentication, Firestore, and Cloud Functions** — account-scoped cloud persistence
-  and trusted server operations. Raw domain records are admin-only until role-specific projections
-  and rules are implemented.
+  and trusted server operations. Domain queries are scoped to the active account and audited writes
+  go through the repository/data layer. Firestore rules and trusted Functions enforce role boundaries.
 - **PWA** via `vite-plugin-pwa` (installable + offline). Also packaged as an **Android APK**
   via **Capacitor** in CI.
 - Pure business logic lives in `src/lib/compute/` and is **unit-testable** (no React or database) —
@@ -36,23 +36,19 @@ in memory; only `Construction` transactions are persisted.
 ### Key files
 ```
 src/lib/
-  db.ts          Dexie schema (currently v3) + migrations + seed (settings, otherExpenseTypes)
   types.ts       domain types
   crypto.ts      AES-256-GCM / PBKDF2-SHA256 (200k) + decryptFlexible()  ← txn-app interop point
   sync.ts        read txn backup → extractConstruction() → upsert by UUID (+ importFingerprint); throws descriptive diagnostics (names the categories/keys it saw) when "Construction" is missing or the shape is unexpected
-  backup.ts      this app's own data — plain-JSON { version, exportedAt, data:{...tables} } (buildDataBackup/restoreDataBackup) AND the encrypted envelope cwm-backup-v1 (buildBackupEnvelope/restoreFromText). Used by both Export/Import and Google Drive — BOTH honor the encrypt toggle (plain or encrypted) + verifyEnvelopePassphrase() for the pre-overwrite check on encrypted Drive backups
-  theme.ts       light/dark theme — applyTheme()/storedTheme() toggle the `dark` class on <html> (+ color-scheme), persist to settings.theme (Dexie) and mirror to localStorage['cwm-theme'] for the flash-free inline boot script in index.html. Default dark
+  backup.ts      account-scoped data export/backup validation and encrypted envelope helpers. Restore currently rejects multi-tenant restore.
+  theme.ts       light/dark theme — applyTheme()/storedTheme() toggle the `dark` class on <html> (+ color-scheme), persist to account settings and mirror to localStorage['cwm-theme'] for the flash-free inline boot script in index.html. Default dark
   files.ts       platform-aware saveToDownloads()/saveBinaryToDownloads() — web Blob download / Android @capacitor/filesystem write to the public Downloads (Directory.ExternalStorage `Download/`, falling back to app-External when scoped storage blocks it) + downloadStamp() (YYYYMMDD-HHmmss filenames)
   weeklyPdf.ts   native weekly-summary print — lazy jspdf + jspdf-autotable render the selected week to a LANDSCAPE PDF, written to the app CACHE dir via @capacitor/filesystem and handed to @capacitor/share (the Android print/share intent). Sharing from Cache (NOT a public Downloads path) is what makes native print work — a Downloads file:// URI throws Android's FileUriExposedException. Web keeps window.print(); this module is only imported on native so jspdf never enters the web bundle (workbox globIgnores keep the PDF libs out of the web PWA precache)
-  toast.ts       framework-agnostic toast store (toast.success/error/info + useToasts) so non-React code (drive.ts) can notify too. Every variant uses an OPAQUE (bg-card) background so messages stay legible over scrolled content
-  repo.ts        create/update helpers, setWorkerWage, attendance block-clash guard, categoryMap CRUD
-  hooks.ts       Dexie useLiveQuery hooks
+  toast.ts       framework-agnostic toast store (toast.success/error/info + useToasts) for consistent application notifications
+  repo.ts        account-scoped audited domain writes, payment assignment/splitting, wage history and reconciliation
+  hooks.ts       Firestore snapshot hooks and cursor-paged assigned payment history
   select.ts      shared selectors (byId, groupBy, buildingName, computeBuilding, currentMold)
-  autoAdvance.ts status↔date runtime: runAutoAdvance() + startDailyAutoAdvance() (load/midnight/foreground); also auto-starts a mold from its earliest attendance date
   native.ts      Capacitor wrappers (isNative, hardware back button, app-state, best-effort landscape orientation lock)
   biometric.ts   WebAuthn (web) / Capacitor biometric (native) unlock
-  drive.ts       Google Drive — web GIS token client / Android Chrome Custom Tab + deep link; backs up this app to the user's private appDataFolder (scope `drive.appdata`); in-memory token, userinfo, revoke-on-disconnect, 401 retry; client id from VITE_GOOGLE_CLIENT_ID only
-  env.ts         defensive VITE_* access (Google client id / redirect)
   compute/       shifts.ts · food.ts · wage.ts · status.ts · balance.ts · profit.ts · weekly.ts (+ *.test.ts)
 src/components/  UI kit + shell (AppShell, BottomNav, SideNav, BackButtonHandler, LockGate, PageHeader, FormScaffold, PeriodSelector + PeriodPicker, …)
 src/screens/     Dashboard, buildings/, molds/, workers/, owners/, attendance/, payments/, settings/, Weekly, More, Settings
@@ -66,7 +62,7 @@ print stylesheet (which hides `nav`) drops it on paper. Focused **forms** use `F
 **`wide`** (e.g. the Attendance form) switches it from the full-bleed mobile column to a centered
 `md:max-w-3xl` container with multi-column field grids and a right-aligned button row on desktop.
 
-## Data model (Dexie, all keyed on UUID `id`)
+## Data model (Firestore, account-scoped documents keyed on UUID `id`)
 
 - **buildings** — `id, ownerId?, location?, startDate?, endDate?, ratePerSqft?, status, photoThumb?, notes?`.
   `startDate`/`endDate` are derived from mold dates except for a manually completed/closed building's
@@ -87,27 +83,31 @@ print stylesheet (which hides `nav`) drops it on paper. Focused **forms** use `F
   subCategory (our mapped type), typeName? (raw source name), importFingerprint?, description?, tags?,
   lastSeenAmount, assignmentStatus(unassigned|assigned|needsReview), buildingId?, moldId?, workerId?,
   materialDescription?, otherExpenseType?, source?, settlementMode?, status?, payeeVpa?, payeeName?,
-  settlementEntityId?, mergedBankTxnId?, originatedInApp?, reconciliationCandidateIds?`. Imported legacy
-  rows without status count as confirmed. Provisional, failed, and duplicate rows do not enter calculations.
+  settlementEntityId?, mergedBankTxnId?, originatedInApp?, reconciliationCandidateIds?, splitGroupId?,
+  splitSourceId?, splitRole?, splitTotalAssigned?, splitRemainingAmount?, splitAdvanceAmount?`. A split
+  source retains the original payment and has no building/floor assignment; floor child rows carry those
+  assignments and are the only split records counted as floor receipts. The source summary tracks child
+  total, unallocated remainder, and any explicitly accepted advance. Imported legacy rows without status
+  count as confirmed. Provisional, failed, and duplicate rows do not enter calculations.
 - **categoryMap** — `id, sourceName, type` (txn sub-category NAME → our `SubCategory`)
 - **otherExpenseTypes** — `id, name` (seeded `FinanceCost`, `Theft`)
 - **settings** (single row `id:'app'`) — shift blocks, default food, `collectAlertDays`, `weekStartsOn`,
-  `encryptBackup?` (default true — controls Export/Import AND Google Drive backup encryption),
+  `encryptBackup?` (default true — controls account export encryption),
   `theme?` ('light'|'dark', default 'dark' — UI theme, applied via the `dark` class on <html>; see "Theme"),
-  `appLock { enabled, method('pin'|'biometric'), pinHash?, salt?, webauthnCredId?, relockMinutes? }`,
-  `driveEmail?`, `lastDriveSyncAt?`; `googleClientId?` is deprecated and unused.
+  `appLock { enabled, method('pin'|'biometric'), pinHash?, salt?, webauthnCredId?, relockMinutes? }`.
+  `googleClientId?`, `driveEmail?`, and `lastDriveSyncAt?` are deprecated compatibility fields only;
+  there is no active Drive integration.
 
 > **No `dailyFood` table.** Food is day-wise but **computed live** (group attendance by worker+date,
 > union the blocks) — identical result to a materialized store, no denormalization to keep in sync.
 > See "Why" below. Codes (short slugs) were removed from buildings/workers/owners — assignment is by
 > selecting the entity in-app.
 
-**Dexie migrations** (`db.ts`): the current database schema is **v3**. The v2 migration drops
-stored building names/codes, converts the old single `dailyWage` to effective-dated `wageHistory`,
-and adds `categoryMap` plus the `importFingerprint` index. The v3 migration splits the mold work
-lifecycle into `startDate`, `completedDate`, and `removedDate`, and renames the old
-`Done/Removed` state to `Material Removed`. The app's JSON backup version is separately defined
-as v2 in `backup.ts`; do not confuse it with the Dexie schema version.
+Domain data is stored in Firestore under `accounts/{accountId}/{collection}/{uuid}`. Queries filter
+by the active account and exclude soft-deleted records; writes are account-scoped and receive audit
+fields through `firestoreData.ts`. App settings are stored at
+`accounts/{accountId}/settings/app`. The app's JSON backup format/version is defined in `backup.ts`;
+it is separate from the Firestore document schema.
 
 ## Core business logic
 
@@ -193,9 +193,11 @@ prev/next steps; tapping the label opens a picker (calendar week-picker, month g
 grid, defaulting to the current period). Used by the Dashboard money/overhead sections and the profit
 breakdown; the chosen `Period` (`compute`/`dates.ts` helpers) scopes those figures.
 
-## Status ↔ date engine (`compute/status.ts` + `autoAdvance.ts`, §4)
+## Status ↔ date calculations and server reconciliation
 
-Status and dates stay in sync **both directions** and auto-advance as real dates arrive.
+Pure status/date calculations live in `compute/status.ts`; persisted lifecycle reconciliation is
+performed by trusted Firestore functions in `functions/src/index.ts`. There is no client-side
+`autoAdvance.ts` runtime in the current source.
 
 - **Date → status** (pure, in `status.ts`): mold `startDate / completedDate / removedDate` derive
   `Not Started / In Progress / Completed / Material Removed`. Building work status rolls up from
@@ -206,16 +208,14 @@ Status and dates stay in sync **both directions** and auto-advance as real dates
   corresponding date when a status is selected. Mold In Progress sets `startDate`, Completed sets
   `completedDate`, and Material Removed sets `removedDate`; manually completing/closing a building
   stamps its `endDate`.
-- **Auto-advance** (`autoAdvance.runAutoAdvance`): on app load, at local midnight, and on foreground
-  (`startDailyAutoAdvance`, mounted in `LockGate`), recompute and persist any changed status. A
-  building **auto-Closes** when Completed AND every mold is Paid (`shouldAutoClose`). Forms call
-  `runAutoAdvance()` after save so payment/work status reconcile immediately.
-- **Attendance auto-starts a mold (§4):** a mold that is Not Started but has attendance recorded
-  began on its **earliest attendance date** — `runAutoAdvance` stamps that `startDate`
-  (`moldStartFromAttendance` in `status.ts`, never overriding an existing one), which flips the mold
-  to In Progress and cascades the building roll-up + derived building `startDate` (min mold start) in
-  the same pass. `repo.ts` attendance create/update/delete therefore call `runAutoAdvance()`, so
-  logging work on an all-Not-Started building moves it to In Progress automatically.
+- **Firestore reconciliation** (`functions/src/index.ts`): document-write triggers reconcile affected
+  buildings when relevant attendance, mold, or owner-receipt records change. Approved attendance also
+  invokes reconciliation. A daily `Asia/Kolkata` scheduled function processes active accounts in pages,
+  skips accounts whose service is paused, derives lifecycle/payment status, and seeds a missing mold
+  start date from earliest approved attendance. Scheduler execution, production scale, indexes, and
+  operational cost still require production validation.
+- `compute/status.ts` remains pure and defines the date/status rules; keep business calculations out of
+  UI components and test pure rules independently.
 
 ## Transaction integration convention
 
@@ -237,11 +237,24 @@ Status and dates stay in sync **both directions** and auto-advance as real dates
 - Exact name and saved owner/worker alias matches can be auto-assigned only when unique and valid;
   ambiguous matches remain in review. OwnerReceipt auto-assign additionally requires one eligible
   active building with exactly one floor. Assigned history uses account-scoped cursor pagination.
-- **Assigned tab filters** (`screens/payments/Payments.tsx`): a **date-range** filter + a **multi-select
-  category** filter — the 7 base sub-categories plus one chip per OtherExpense type (FinanceCost, Theft, …)
-  plus a catch-all **Other** (uncategorised OtherExpense). Category keys (`Transport`, `other:FinanceCost`,
-  `other:__rest__`, …) double as deep-link params: the screen accepts `?tab=assigned&cat=<key>&from=&to=`,
-  used by the Dashboard overhead lines.
+- **Payments screen** (`screens/payments/Payments.tsx`): separates **Review** (imported rows needing
+  assignment, unsettled online payments, and duplicate/ambiguous rows) from **Completed** assigned,
+  settled history. Completed history loads in 30-row account-scoped Firestore cursor pages as the user
+  scrolls. Category/subcategory filters and advanced building/floor, worker, date, and settlement-mode
+  filters are applied where supported by the query; visible counts and totals are explicitly for loaded
+  rows only. Payment rows open a details dialog with edit/delete actions; split children open the group
+  split editor. Press-and-hold or context-menu selection enables bulk deletion. Dashboard overhead links
+  use category, date, and other supported filter parameters.
+- **Owner payment split model** (`types.ts`, `paymentSplit.ts`, `repo.ts`): one original owner-receipt
+  transaction is the group source; floor-assigned children reference it with `splitSourceId` and share
+  `splitGroupId`. Only children have building/floor assignments and count as floor receipts. The source
+  stores `splitTotalAssigned`, `splitRemainingAmount`, and `splitAdvanceAmount`; a source never counts as
+  an additional receipt. Allocations must target valid floors, be unique per floor, stay within each
+  floor's current outstanding balance, and not exceed the payment total. An unmarked remainder remains
+  in Review/unassigned; an explicit advance records only the remainder and cannot authorize a floor
+  overpayment. Group edits replace omitted children, and group deletion removes children together and
+  restores the source as an unassigned payment. Writes use audited, account-scoped repository operations
+  and reconcile affected buildings.
 - **Attendance list filters** (`screens/attendance/AttendanceList.tsx`): main row = worker + building +
   date range; **Advanced** = mold/floor (scoped to the chosen building) — same pattern as Buildings/Workers.
 - **⚠️ The one crypto interop point:** `crypto.ts → decryptFlexible()`. Built without a real sample
@@ -265,7 +278,7 @@ Status and dates stay in sync **both directions** and auto-advance as real dates
   instead (`FoodBreakdownDialog`). On wide screens the money/overhead/profit/you-owe sections lay out in
   two columns.
 
-## App lock, biometrics & Google Drive
+## App lock, biometrics, and account backups
 
 - **App lock** (`LockGate.tsx`): a PIN (PBKDF2 hash) is the base + fallback. **Biometric unlock**
   (`biometric.ts`) layers on top — **WebAuthn** platform authenticator on web (credential id in
@@ -278,42 +291,23 @@ Status and dates stay in sync **both directions** and auto-advance as real dates
   redirects to `/`; on Home the first Back shows a "Press back again to exit" toast and a second Back
   within ~2s calls `exitApp()` (Android). In-app history depth is read from `history.state.idx` (React
   Router v6) for reliable WebView detection.
-- **Google Drive** (`drive.ts`): backup/restore for THIS app's data in the user's private Drive
-  `appDataFolder`, using only the `drive.appdata` scope. `driveConfigured()` requires
-  `VITE_GOOGLE_CLIENT_ID`; there is no in-app or per-device client-ID setting (`settings.googleClientId`
-  is deprecated and retained only for old stored rows). Web/PWA sign-in uses Google Identity Services;
-  Android uses a Chrome Custom Tab and returns through `public/oauth-redirect.html` to the
-  `app.centering.manager://oauth-success` deep link. Native sign-in also requires
-  `VITE_OAUTH_REDIRECT_URL` to point to the hosted redirect page. The shared app client ID identifies
-  the application; users authenticate to their own Google accounts. Tokens are **in-memory only**
-  (expiry tracked with a 5s skew); `connectDrive()` fetches profile information, `disconnectDrive()`
-  revokes the token, and `authedFetch()` retries once on 401 and maps common 403 errors. Backup and
-  restore honor `settings.encryptBackup`: encrypted backups use a passphrase (minimum 8 characters)
-  and the app envelope; when encryption is off, Drive stores plain JSON after a warning. The fixed
-  backup file is `construction-backup.json.enc` in `appDataFolder`. Before replacing an existing
-  encrypted backup, the app verifies the passphrase so a typo cannot overwrite the only restorable
-  copy. Finance import remains a separate local-file operation on the Sync screen; the app does not
-  read another app's private Drive data. Drive actions report success/failure through toasts.
-- **Export / Import** (`backup.ts` + `files.ts`): there is **no separate local backup/restore** — data already
-  persists in IndexedDB. **Settings → Data** offers **Export** and **Import** plus an **"Encrypt backup /
-  export"** toggle (`settings.encryptBackup`, default ON; turning it OFF shows a warning that the file will
-  be readable by anyone). **Export** writes a timestamped `centering-export-YYYYMMDD-HHmmss.json` to
-  **Downloads** (web Blob download / Android `saveToDownloads()`): encrypted via the envelope when the toggle
-  is on (prompts a passphrase, min 8), plain JSON when off. **Import** picks a file, auto-detects encrypted
-  (`ciphertext`) vs plain — prompting for the passphrase only when encrypted — then **replaces all local
-  data** behind a destructive-confirm dialog (`restoreFromText()` / `restoreDataBackup()`). **Google Drive
-  backup now honors the SAME `encryptBackup` toggle:** encrypted via the envelope (passphrase, min 8) when
-  on, plain JSON when off (gated behind an unencrypted-backup warning dialog). Drive **restore** downloads
-  the file, auto-detects encrypted vs plain (`isEncryptedBackup()` — shared with Import), and prompts for a
-  passphrase only when encrypted; the pre-overwrite passphrase check runs only against an existing
-  *encrypted* backup. No crypto is duplicated — both paths reuse `backup.ts` / `crypto.ts`.
+- **Google Drive backup/restore is not implemented.** Finance import remains a separate local-file
+  operation on the Sync screen and does not access another app's private Drive data. Do not list
+  Drive OAuth variables, redirect handlers, or scopes as active application configuration.
+- **Account data export (export-only)** (`backup.ts` + `files.ts`): Settings can export the active
+  account's data as plain JSON or an encrypted envelope. Encryption uses AES-256-GCM with a
+  PBKDF2-SHA256-derived key (200,000 iterations). Backup parsing/validation helpers can read supported
+  backup shapes for compatibility checks, but this does not perform an account restore. Restore
+  deliberately rejects multi-tenant restore and does not replace account data. Check
+  `src/lib/backup.ts` and `src/screens/Settings.tsx` for current behavior before describing restore
+  as available.
 
 ## Theme (light / dark)
 
 Both themes ship via the existing CSS-variable strategy — light tokens in `:root`, dark under `.dark`
 (`index.css`), Tailwind `darkMode: 'class'`. `lib/theme.ts` (`applyTheme`/`storedTheme`) toggles the `dark`
-class on `<html>` (and sets `color-scheme`). The choice persists in **`settings.theme`** (Dexie — so it
-travels with Export/Drive backups) and is **mirrored to `localStorage['cwm-theme']`** so the tiny inline
+class on `<html>` (and sets `color-scheme`). The choice persists in the account's **`settings.theme`** document (so it
+travels with account export) and is **mirrored to `localStorage['cwm-theme']`** so the tiny inline
 script in `index.html` applies it **before first paint** (no flash). **Default is dark** (the app's original
 look); `LockGate` reconciles the DOM from the persisted setting on boot (covers post-restore drift), and
 **Settings → Appearance** flips it live. No chart library is used — every surface reads semantic tokens, so
@@ -342,12 +336,6 @@ both themes work without per-component overrides.
   **both `debug` and `release` build types** — so every APK carries the **same signature**. With no keystore
   secret set the build still succeeds on the default debug key (no signature stability, but no breakage).
 - **Env vars / CI secrets:**
-  - `VITE_GOOGLE_CLIENT_ID`, `VITE_OAUTH_REDIRECT_URL` — optional Google Drive backup configuration.
-    The client ID is the shared public app identifier and is read from the build environment only; there
-    is no Settings override. The redirect URL points to the hosted `public/oauth-redirect.html` and is
-    required for Android Custom-Tab sign-in. In Google Cloud, configure a Web OAuth client, enable the
-    Drive API, and allow the `drive.appdata` scope. `VITE_*` values ship in the client bundle (they are
-    not secrets); `env.ts` reads them defensively so builds work when Drive is not configured.
   - **Android signing secrets** (GitHub repo → Settings → Secrets → Actions): `ANDROID_KEYSTORE_B64` (base64 of the
     `.jks`/`.keystore`), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Generate once with
     `keytool` and keep them forever — re-generating the key changes the signature and breaks in-place updates.
@@ -368,10 +356,10 @@ both themes work without per-component overrides.
   - **Android adaptive icons** are generated in CI by `npx @capacitor/assets generate --android` (run after
     the signing patch, before `cap sync`). `android/` is gitignored, so this is CI-only.
   - Brand color is **`#F97316`** (`theme_color`, manifest `background_color`/splash, `index.html` theme-color).
-- **⚠️ Do not confuse the display name with the backup format marker.** `backup.ts` stamps every envelope with
-  `app: 'centering-work-manager'` and validates it on restore — that literal is a **format id**, independent of
-  the display name / `package.json` name. Changing it would make existing local + Google-Drive backups
-  un-restorable. Leave the three `'centering-work-manager'` literals in `backup.ts` alone.
+- **⚠️ Do not confuse the display name with the backup format marker.** `backup.ts` stamps the encrypted
+  envelope with `app: 'centering-work-manager'` and validates it when parsing — that literal is a **format
+  id**, independent of the display name / `package.json` name. Changing it can make existing exports fail
+  validation. Leave the marker unchanged unless intentionally migrating the backup format.
 
 ## Why (deliberate decisions — don't undo)
 
@@ -394,11 +382,9 @@ both themes work without per-component overrides.
 
 ## Known limitations & roadmap
 
-- **Google Drive sign-in and backup (web and Android) are implemented but unverified end-to-end** — testing
-  requires a configured `VITE_GOOGLE_CLIENT_ID`, OAuth consent/API setup, a hosted redirect page for Android,
-  and real browser/device verification. Web uses GIS; Android uses the Custom-Tab/deep-link flow.
-- **Reading the finance app's Drive backup is out of scope by design** — that app's private Drive data is
-  not accessible through this app's `drive.appdata` integration. Finance import remains a manual local-file step.
+- **Google Drive backup/restore is not implemented.** Finance import remains a manual local-file step;
+  it does not read the finance app's private Drive data. Settings only exports this account's data and
+  explicitly says restore is not yet available; backup import validation is not an account restore.
 - **Native biometric is unverified on-device** — the web WebAuthn path is testable; the APK path uses a
   Capacitor plugin that needs a real device/build to confirm.
 - `decryptFlexible()` is heuristic until validated against a **real encrypted** txn export.

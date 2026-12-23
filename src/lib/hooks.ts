@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { orderBy, where, type DocumentSnapshot, type QueryConstraint } from 'firebase/firestore'
 import { accountQuery, watchDomain, watchOne, watchSettings } from './firestoreData'
+import { getActiveAccountId } from './accountContext'
 import { firestore } from './firebase'
 import { defaultSettings } from './defaults'
 import type { Attendance, Building, CategoryMap, FinanceSubcategoryValue, Mold, OtherExpenseType, Owner, Settings, SubCategory, SyncedTransaction, TransactionAlias, Worker } from './types'
@@ -29,54 +30,68 @@ export function useProvisionalTotalForWorker(workerId?: string): number {
   return usePendingPayments(workerId).filter((txn) => ['Wage', 'Advance', 'Food'].includes(txn.subCategory)).reduce((total, txn) => total + txn.amount, 0)
 }
 
-export function useAssignedTransactionsPage(pageSize = 30, filters: QueryConstraint[] = [], filterKey = '') {
+export function useAssignedTransactionsPage(pageSize = 15, filters: QueryConstraint[] = [], filterKey = '') {
   const [rows, setRows] = React.useState<SyncedTransaction[]>([])
   const [cursor, setCursor] = React.useState<DocumentSnapshot>()
   const [hasMore, setHasMore] = React.useState(true)
   const [loading, setLoading] = React.useState(false)
   const [refreshVersion, setRefreshVersion] = React.useState(0)
+  const [error, setError] = React.useState<Error>()
+  const loadingRef = React.useRef(false)
+  const requestId = React.useRef(0)
+  const accountId = getActiveAccountId()
   const filtersRef = React.useRef(filters)
   filtersRef.current = filters
   const filterRef = React.useRef(filterKey)
   filterRef.current = filterKey
   React.useEffect(() => {
     let active = true
+    const request = ++requestId.current
     const requestedFilter = filterKey
     setRows([])
     setCursor(undefined)
     setHasMore(true)
     setLoading(true)
+    setError(undefined)
+    loadingRef.current = true
     void getAssignedFinancePage(pageSize, undefined, filtersRef.current).then((page) => {
-      if (!active || filterRef.current !== requestedFilter) return
+      if (!active || requestId.current !== request || filterRef.current !== requestedFilter) return
       setRows(page.rows)
       setCursor(page.cursor)
       setHasMore(page.hasMore)
-    }).catch(() => {
-      if (active && filterRef.current === requestedFilter) setHasMore(false)
+    }).catch((cause) => {
+      if (active && requestId.current === request && filterRef.current === requestedFilter) setError(cause instanceof Error ? cause : new Error('Could not load payments.'))
     }).finally(() => {
-      if (active && filterRef.current === requestedFilter) setLoading(false)
+      if (active && requestId.current === request && filterRef.current === requestedFilter) { setLoading(false); loadingRef.current = false }
     })
     return () => { active = false }
-  }, [filterKey, pageSize, refreshVersion])
+  }, [filterKey, pageSize, refreshVersion, accountId])
   const refresh = React.useCallback(() => setRefreshVersion((version) => version + 1), [])
   const loadMore = React.useCallback(async () => {
-    if (loading || !hasMore) return
+    if (loadingRef.current || !hasMore) return
+    loadingRef.current = true
     setLoading(true)
+    setError(undefined)
     const requestedFilter = filterKey
+    const requestedAccount = accountId
     try {
       const page = await getAssignedFinancePage(pageSize, cursor, filtersRef.current)
-      if (filterRef.current !== requestedFilter) return
+      if (filterRef.current !== requestedFilter || getActiveAccountId() !== requestedAccount) return
       setRows((current) => cursor ? [...current, ...page.rows] : page.rows)
       setCursor(page.cursor)
       setHasMore(page.hasMore)
-    } catch (error) {
-      if (filterRef.current === requestedFilter) setHasMore(false)
-      throw error
+    } catch (cause) {
+      if (filterRef.current === requestedFilter && getActiveAccountId() === requestedAccount) setError(cause instanceof Error ? cause : new Error('Could not load payments.'))
     } finally {
-      if (filterRef.current === requestedFilter) setLoading(false)
+      loadingRef.current = false
+      if (filterRef.current === requestedFilter && getActiveAccountId() === requestedAccount) setLoading(false)
     }
-  }, [pageSize, cursor, filterKey, loading, hasMore])
-  return { rows, hasMore, loading, loadMore, refresh }
+  }, [pageSize, cursor, filterKey, hasMore, accountId])
+  const retry = React.useCallback(() => {
+    if (rows.length === 0) setRefreshVersion((version) => version + 1)
+    else void loadMore()
+  }, [rows.length, loadMore])
+  return { rows, hasMore, loading, error, loadMore, refresh, retry }
 }
 
 function useDocument<T>(name: DomainCollection, id?: string): T | undefined {

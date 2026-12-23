@@ -6,13 +6,15 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { useAllMolds, useBuildings, useOtherExpenseTypes, useOwners, useWorkers, useProvisionalTotalForWorker, useAttendanceForWorker, useSettings, useTransactionsForWorker } from '@/lib/hooks'
-import { createFinancePayment } from '@/lib/repo'
+import { useAllMolds, useBuildings, useOtherExpenseTypes, useOwners, useWorkers, useProvisionalTotalForWorker, useAttendanceForWorker, useSettings, useTransactionsForWorker, useAllTransactions } from '@/lib/hooks'
+import { allocateOwnerPaymentSplits, createFinancePayment, createInAppPayment, updateOwnerPaymentSplitSource } from '@/lib/repo'
 import { SUBCATEGORY_FIELDS, paymentCategoryLabel } from '@/lib/constants'
 import { rankRecentBuildings } from '@/lib/financeMatching'
 import { buildingName, byId } from '@/lib/select'
 import { todayISO } from '@/lib/dates'
 import { money } from '@/lib/format'
+import { moldOutstanding } from '@/lib/compute/profit'
+import { clampSplitPrefill } from '@/lib/paymentSplit'
 import { CameraPermissionDeniedError, copyText, getInstalledUpiApps, isAndroid, isNative, onAppStateChange, openCameraSettings, openUpiApp, scanPayeeVpa } from '@/lib/native'
 import { workerBalance } from '@/lib/compute/balance'
 import type { WeekStart } from '@/lib/dates'
@@ -28,12 +30,16 @@ export function PaymentEntry() {
   const owners = useOwners()
   const buildings = useBuildings()
   const molds = useAllMolds()
+  const transactions = useAllTransactions()
   const otherTypes = useOtherExpenseTypes()
   const ownersById = React.useMemo(() => byId(owners), [owners])
   const [category, setCategory] = React.useState<SubCategory>((params.get('category') as SubCategory) || 'Wage')
   const [workerId, setWorkerId] = React.useState(params.get('workerId') || '')
   const [buildingId, setBuildingId] = React.useState('')
   const [moldId, setMoldId] = React.useState('')
+  const [ownerSplitMode, setOwnerSplitMode] = React.useState(false)
+  const [ownerAllocations, setOwnerAllocations] = React.useState<{ buildingId: string; moldId: string; amount: number }[]>([])
+  const [ownerAdvanceExplicit, setOwnerAdvanceExplicit] = React.useState(false)
   const [material, setMaterial] = React.useState('')
   const [otherType, setOtherType] = React.useState('')
   const [mode, setMode] = React.useState<'cash' | 'online'>(params.get('upi') === '1' && params.get('category') !== 'OwnerReceipt' ? 'online' : 'cash')
@@ -48,6 +54,7 @@ export function PaymentEntry() {
   const [manualAppReturned, setManualAppReturned] = React.useState(false)
   const manualAppOpenedRef = React.useRef(false)
   const [saving, setSaving] = React.useState(false)
+  const [ownerSplitSourceId, setOwnerSplitSourceId] = React.useState<string>()
   const [cashConfirmationOpen, setCashConfirmationOpen] = React.useState(false)
   const worker = workers.find((item) => item.id === workerId)
   const attendance = useAttendanceForWorker(workerId)
@@ -56,9 +63,16 @@ export function PaymentEntry() {
   const provisionalTotal = useProvisionalTotalForWorker(workerId)
   const currentBalance = worker ? workerBalance(worker, attendance, confirmedWorkerTransactions, (settings.weekStartsOn ?? 1) as WeekStart).balance : undefined
   const fields = SUBCATEGORY_FIELDS[category] ?? []
+  const ownerAllocationTotal = ownerAllocations.reduce((sum, allocation) => sum + allocation.amount, 0)
+  const ownerAllocationRemainder = Math.max(0, (Number(amount) || 0) - ownerAllocationTotal)
+  const ownerAllocationsValid = (ownerAllocations.length > 0 || ownerAdvanceExplicit) && ownerAllocations.every((allocation) => {
+    const mold = molds.find((item) => item.id === allocation.moldId)
+    return !!mold && mold.buildingId === allocation.buildingId && allocation.amount > 0 && allocation.amount <= moldOutstanding(mold, transactions)
+  }) && ownerAllocationTotal <= (Number(amount) || 0) && new Set(ownerAllocations.map((allocation) => allocation.moldId)).size === ownerAllocations.length
   const onlineSource: SettlementSource = isAndroid() && vpa ? 'upiInApp' : 'manualOnline'
   const canSubmit = (!fields.includes('worker') || !!workerId) && (!fields.includes('building') || (!!buildingId && !!moldId)) && (!fields.includes('materialDescription') || !!material.trim()) && (!fields.includes('otherExpenseType') || !!otherType) && (mode !== 'online' || !!vpa.trim())
-  const canLaunchUpi = canSubmit && Number(amount) > 0 && Number.isFinite(Number(amount))
+  const canSubmitFields = (!fields.includes('worker') || !!workerId) && (!fields.includes('building') || (ownerSplitMode ? ownerAllocationsValid : !!buildingId && !!moldId)) && (!fields.includes('materialDescription') || !!material.trim()) && (!fields.includes('otherExpenseType') || !!otherType)
+  const canLaunchUpi = canSubmitFields && Number(amount) > 0 && Number.isFinite(Number(amount))
 
   React.useEffect(() => {
     setManualAppReturned(false)
@@ -111,21 +125,30 @@ export function PaymentEntry() {
       description: note.trim() || undefined,
       assignmentStatus: 'assigned',
       workerId: fields.includes('worker') ? workerId : undefined,
-      buildingId: fields.includes('building') ? buildingId : undefined,
-      moldId: fields.includes('mold') ? moldId || undefined : undefined,
+      buildingId: fields.includes('building') && !ownerSplitMode ? buildingId : undefined,
+      moldId: fields.includes('mold') && !ownerSplitMode ? moldId || undefined : undefined,
       materialDescription: fields.includes('materialDescription') ? material.trim() : undefined,
       otherExpenseType: fields.includes('otherExpenseType') ? otherType : undefined,
       settlementEntityId: entityId || undefined,
       payeeVpa: mode === 'online' ? vpa.trim() || undefined : undefined,
       payeeName: mode === 'online' ? payeeName.trim() || worker?.name : undefined,
     }
-    await createFinancePayment(txn)
+    if (ownerSplitMode && category === 'OwnerReceipt') {
+      if (!ownerAllocationsValid) throw new Error('Add valid floor allocations or explicitly record the full payment as advance.')
+      const sourceId = ownerSplitSourceId ?? await createInAppPayment({ ...txn, assignmentStatus: 'unassigned', splitRole: 'source' })
+      setOwnerSplitSourceId(sourceId)
+      if (ownerSplitSourceId) await updateOwnerPaymentSplitSource(sourceId, { amount: value, date, description: note })
+      await allocateOwnerPaymentSplits(sourceId, ownerAllocations.map((allocation) => {
+        const mold = molds.find((item) => item.id === allocation.moldId)
+        return { ...allocation, outstanding: mold ? moldOutstanding(mold, transactions) : 0 }
+      }), { explicitAdvance: ownerAdvanceExplicit })
+    } else await createFinancePayment(txn)
   }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     if (category === 'OwnerReceipt' && mode !== 'cash') { toast.error('Owner receipts can only be recorded as cash.'); return }
-    if (fields.includes('worker') && !workerId || fields.includes('building') && (!buildingId || !moldId) || fields.includes('materialDescription') && !material.trim() || fields.includes('otherExpenseType') && !otherType) {
+    if (!canSubmitFields) {
       toast.error('Complete the payment assignment fields.'); return
     }
     setSaving(true)
@@ -163,9 +186,18 @@ export function PaymentEntry() {
 
   return <FormScaffold title="Record payment" subtitle="Admin payment entry" onSubmit={submit} submitting={saving} submitLabel={mode === 'cash' ? 'Review cash payment' : isAndroid() ? 'Choose UPI app' : 'Continue to payment confirmation'}>
     <div className="space-y-3">
-      <Field label="Category"><Select value={category} onValueChange={(value) => { const next = value as SubCategory; setCategory(next); if (next === 'OwnerReceipt') setMode('cash'); setWorkerId(''); setBuildingId(''); setMoldId('') }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{(['OwnerReceipt','Wage','Advance','Food','Transport','Rent','Material','OtherExpense'] as SubCategory[]).map((value) => <SelectItem key={value} value={value}>{paymentCategoryLabel(value)}</SelectItem>)}</SelectContent></Select></Field>
+      <Field label="Category"><Select value={category} onValueChange={(value) => { const next = value as SubCategory; setCategory(next); if (next === 'OwnerReceipt') setMode('cash'); setWorkerId(''); setBuildingId(''); setMoldId(''); setOwnerSplitMode(false); setOwnerAllocations([]); setOwnerAdvanceExplicit(false); setOwnerSplitSourceId(undefined) }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{(['OwnerReceipt','Wage','Advance','Food','Transport','Rent','Material','OtherExpense'] as SubCategory[]).map((value) => <SelectItem key={value} value={value}>{paymentCategoryLabel(value)}</SelectItem>)}</SelectContent></Select></Field>
       {fields.includes('worker') && <Field label="Worker"><Combobox value={workerId} onChange={(value) => { const id = value ?? ''; setWorkerId(id); const found = workers.find((item) => item.id === id); setVpa(found?.vpa ?? ''); setPayeeName(found?.payeeName ?? found?.name ?? '') }} options={workers.map((item) => ({ value: item.id, label: item.name, sublabel: item.type }))} placeholder="Select worker" /></Field>}
-      {fields.includes('building') && <><Field label="Building"><Combobox value={buildingId} onChange={(value) => { setBuildingId(value ?? ''); setMoldId('') }} options={rankRecentBuildings(buildings, molds).map((b) => ({ value: b.id, label: buildingName(b, ownersById), sublabel: b.location }))} placeholder="Select building" /></Field><Field label="Floor"><Combobox value={moldId} onChange={(value) => setMoldId(value ?? '')} options={molds.filter((m) => m.buildingId === buildingId).map((m) => ({ value: m.id, label: m.floorName }))} placeholder="Select floor" disabled={!buildingId} /></Field></>}
+      {fields.includes('building') && <>
+        <div className="flex items-center justify-between rounded-lg border p-3"><div><p className="text-sm font-medium">Split across floors</p><p className="text-xs text-muted-foreground">Assign one payment to multiple floors.</p></div><button type="button" role="switch" aria-checked={ownerSplitMode} onClick={() => setOwnerSplitMode((value) => !value)} className={`relative h-6 w-11 rounded-full transition ${ownerSplitMode ? 'bg-primary' : 'bg-input'}`}><span className={`absolute top-0.5 size-5 rounded-full bg-white transition ${ownerSplitMode ? 'left-5' : 'left-0.5'}`} /></button></div>
+        {ownerSplitMode ? <div className="space-y-3 rounded-xl border p-3">{ownerAllocations.map((allocation, index) => {
+          const selected = molds.find((mold) => mold.id === allocation.moldId)
+          const outstanding = selected ? moldOutstanding(selected, transactions) : 0
+          const others = ownerAllocations.reduce((sum, item, otherIndex) => sum + (otherIndex === index ? 0 : item.amount), 0)
+          const maxAmount = Math.min(outstanding, Math.max(0, (Number(amount) || 0) - others))
+          return <div key={index} className="space-y-2 rounded-lg bg-muted/30 p-2.5"><div className="grid grid-cols-2 gap-2"><Field label="Building"><Combobox options={rankRecentBuildings(buildings, molds).map((building) => ({ value: building.id, label: buildingName(building, ownersById), sublabel: building.location }))} value={allocation.buildingId || undefined} onChange={(value) => setOwnerAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { buildingId: value ?? '', moldId: '', amount: 0 } : item))} placeholder="Building" /></Field><Field label="Floor"><Combobox options={molds.filter((mold) => mold.buildingId === allocation.buildingId).map((mold) => ({ value: mold.id, label: mold.floorName }))} value={allocation.moldId || undefined} disabled={!allocation.buildingId} onChange={(value) => { const mold = molds.find((item) => item.id === value); const balance = mold ? moldOutstanding(mold, transactions) : 0; setOwnerAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, moldId: value ?? '', amount: clampSplitPrefill(balance, Math.max(0, (Number(amount) || 0) - others)) } : item)) }} placeholder="Floor" /></Field></div><div className="grid grid-cols-[1fr_auto] items-end gap-2"><Field label="Allocation"><Input type="number" min="0" max={maxAmount} step="0.01" value={allocation.amount || ''} onChange={(event) => setOwnerAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, amount: Number(event.target.value) || 0 } : item))} /></Field><Button type="button" size="sm" variant="ghost" onClick={() => setOwnerAllocations((current) => current.filter((_, itemIndex) => itemIndex !== index))}>Remove</Button></div><p className="text-[11px] text-muted-foreground">Current outstanding: {money(outstanding)}</p></div>
+        })}<Button type="button" variant="outline" className="w-full" onClick={() => setOwnerAllocations((current) => [...current, { buildingId: '', moldId: '', amount: 0 }])}>Add another floor</Button><div className="flex items-center justify-between rounded-lg bg-muted/40 p-2.5 text-sm"><span>Remaining</span><strong>{money(ownerAllocationRemainder)}</strong></div>{ownerAllocationRemainder > 0 && <label className="flex items-start gap-2 rounded-lg border border-amber-500/30 p-2.5 text-xs"><input type="checkbox" checked={ownerAdvanceExplicit} onChange={(event) => setOwnerAdvanceExplicit(event.target.checked)} className="mt-0.5"/><span>Record {money(ownerAllocationRemainder)} as an explicit unassigned advance.</span></label>}</div> : <><Field label="Building"><Combobox value={buildingId} onChange={(value) => { setBuildingId(value ?? ''); setMoldId('') }} options={rankRecentBuildings(buildings, molds).map((building) => ({ value: building.id, label: buildingName(building, ownersById), sublabel: building.location }))} placeholder="Select building" /></Field><Field label="Floor"><Combobox value={moldId} onChange={(value) => setMoldId(value ?? '')} options={molds.filter((mold) => mold.buildingId === buildingId).map((mold) => ({ value: mold.id, label: mold.floorName }))} placeholder="Select floor" disabled={!buildingId} /></Field></>}
+      </>}
       {fields.includes('materialDescription') && <Field label="Material / payee"><Input value={material} onChange={(e) => setMaterial(e.target.value)} required /></Field>}
       {fields.includes('otherExpenseType') && <Field label="Expense type"><Combobox value={otherType} onChange={(value) => setOtherType(value ?? '')} options={otherTypes.map((item) => ({ value: item.name, label: item.name }))} placeholder="Select type" /></Field>}
       <Field label="Settlement"><Select value={category === 'OwnerReceipt' ? 'cash' : mode} onValueChange={(value) => setMode(value as 'cash'|'online')}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="cash">Cash</SelectItem><SelectItem value="online" disabled={category === 'OwnerReceipt'}>Online</SelectItem></SelectContent></Select></Field>
@@ -193,6 +225,9 @@ export function PaymentEntry() {
           {worker && <p><span className="text-muted-foreground">Worker:</span> {worker.name}</p>}
           {buildingId && <p><span className="text-muted-foreground">Building:</span> {buildingName(buildings.find((building) => building.id === buildingId), ownersById)}</p>}
           {moldId && <p><span className="text-muted-foreground">Floor:</span> {molds.find((mold) => mold.id === moldId)?.floorName}</p>}
+          {ownerSplitMode && ownerAllocations.map((allocation) => <p key={allocation.moldId}><span className="text-muted-foreground">{buildingName(buildings.find((building) => building.id === allocation.buildingId), ownersById)} · {molds.find((mold) => mold.id === allocation.moldId)?.floorName}:</span> {money(allocation.amount)}</p>)}
+          {ownerSplitMode && ownerAllocationRemainder > 0 && <p><span className="text-muted-foreground">Explicit advance:</span> {money(ownerAllocationRemainder)}</p>}
+          {/* no-op: retain confirmation summary context while split flow review is in progress */}
           <p><span className="text-muted-foreground">Amount:</span> {money(Number(amount))}</p>
           <p><span className="text-muted-foreground">Date:</span> {date}</p>
           {note.trim() && <p><span className="text-muted-foreground">Note:</span> {note.trim()}</p>}

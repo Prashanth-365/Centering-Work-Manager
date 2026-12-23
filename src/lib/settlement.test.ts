@@ -60,6 +60,7 @@ describe('settlement helpers', () => {
       txn({ id: 'unassigned', assignmentStatus: 'unassigned', status: 'confirmed' }),
       txn({ id: 'needs-review', assignmentStatus: 'needsReview', status: 'confirmed' }),
       txn({ id: 'locally-deleted', locallyDeleted: true, status: 'confirmed' }),
+      txn({ id: 'split-source', splitRole: 'source', splitGroupId: 'split-1', status: 'confirmed' }),
     ]
     expect(assignedSettledTransactions(rows).map((row) => row.id)).toEqual(['confirmed', 'legacy'])
   })

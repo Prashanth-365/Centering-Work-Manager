@@ -16,7 +16,7 @@ export function confirmedTransactions<T extends SyncedTransaction>(transactions:
 
 /** Transactions that contribute to financial totals and completed-payment views. */
 export function assignedSettledTransactions<T extends SyncedTransaction>(transactions: T[]): T[] {
-  return transactions.filter((txn) => txn.assignmentStatus === 'assigned' && countsAsSettled(txn) && !txn.locallyDeleted)
+  return transactions.filter((txn) => txn.assignmentStatus === 'assigned' && countsAsSettled(txn) && !txn.locallyDeleted && txn.splitRole !== 'source')
 }
 
 export function pendingOnlineTransactions(transactions: SyncedTransaction[]): SyncedTransaction[] {

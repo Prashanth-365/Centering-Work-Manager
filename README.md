@@ -125,10 +125,30 @@ day-wise**, computed from the union of blocks worked that day: **breakfast needs
 needs blocks 2 & 3** (block 2 is required for any meal, so `{1,3}` earns nothing). **Wages are
 effective-dated** — editing a worker's rate appends a `wageHistory` entry, so past work keeps its old
 **Statuses derive** from dates (`compute/status.ts`) and mold payment status auto-derives from the
-bill vs. assigned owner receipts. A daily trusted reconciliation in `asia-south1` advances lifecycle
-statuses, seeds missing mold start dates from earliest approved attendance, updates payment rollups,
-and auto-closes fully paid completed buildings. It processes collections in pages but still needs
-production data-scale, scheduler, and billing validation before launch.
+bill vs. assigned owner receipts. Firestore write triggers and a daily trusted reconciliation in
+`asia-south1` persist lifecycle and payment rollups; the daily job seeds missing mold start dates from
+earliest approved attendance and auto-closes fully paid completed buildings. Reads are paged, but
+production data-scale, scheduler execution, and billing still need validation.
+
+## Payments and owner-payment splits
+
+The Payments screen separates transactions needing attention (**Review**) from settled assigned
+history (**Completed**). Completed history is loaded in account-scoped Firestore cursor pages as the
+list scrolls, with category, owner/person, building/floor, date, and settlement-mode filters where
+applicable. Loaded counts and totals describe only the rows currently fetched, not an all-time
+aggregate. Payment details support editing and deletion; press-and-hold or context-menu selection
+supports bulk deletion.
+
+An owner receipt can be allocated across floors in one or more buildings. The original transaction
+is retained as a split **source**, while assigned floor **children** carry the building/floor IDs and
+are the only split rows counted as floor receipts. The source stores the total allocated, remaining
+amount, and any explicitly accepted unassigned advance; it has no floor assignment, so it cannot
+double-count in receivables or profit. Unallocated remainder stays unassigned/in Review unless
+explicitly recorded as an advance. Split edits replace the group's floor allocations, and deleting a
+split group removes its children together and restores the source as an unassigned payment, subject
+to safeguards for payments linked to reconciliation records.
+Persistence and reconciliation go through account-scoped, audited operations in `src/lib/repo.ts`;
+the pure calculation code in `src/lib/compute/` remains unchanged.
 
 ## Transaction-app sync — the one interop point ⚠️
 
@@ -153,8 +173,8 @@ only the Construction transactions are persisted.
 ## Backups & security
 
 - **Settings → Data** exports only the signed-in account as encrypted or plain JSON. Import/restore
-  and Drive integration are not available in the multi-tenant version. The previously existing Drive
-  backup file is not accessed or modified.
+  is not available in the multi-tenant version, and Google Drive backup integration is not implemented.
+  Any pre-existing Drive backup is not accessed or modified.
 - **Settings → App lock** sets a PIN (PBKDF2 hash, never stored in plaintext) plus optional
   **biometric unlock** (WebAuthn on web, a Capacitor biometric plugin on the APK; PIN stays as the
   fallback). The app re-locks after being backgrounded a couple of minutes.
@@ -170,11 +190,12 @@ src/
     types.ts         domain types
     crypto.ts        AES-GCM / PBKDF2 + flexible txn decryptor  ← interop point
     sync.ts          read txn backup → map categories → upsert Construction txns by UUID
-    backup.ts        this app's encrypted backup / restore
-    repo.ts          create/update helpers (ids, timestamps, wage history, categoryMap)
+    backup.ts        account-scoped export, backup validation, and encrypted envelope helpers
+    repo.ts          account-scoped audited domain writes, payment assignment and split operations
     hooks.ts         Firestore snapshot hooks
     select.ts        selectors incl. buildingName() (derived names)
     native.ts        Capacitor (back button, app-state)   biometric.ts  WebAuthn / native unlock
+    paymentSplit.ts  owner-payment split validation and allocation helpers (pure, vitest-covered)
     compute/         shifts, food, wage, status, balance, profit, weekly  (pure, vitest-covered)
 functions/            trusted Firebase callable functions
 firestore.rules       Firestore security rules

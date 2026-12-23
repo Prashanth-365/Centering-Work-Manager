@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Field } from '@/components/Field'
-import { assignTransaction, createOtherExpenseType, deleteFinanceTransaction, quickCreateWorker, setFinanceSubcategoryValue, setTransactionAlias } from '@/lib/repo'
+import { allocateOwnerPaymentSplits, assignTransaction, createOtherExpenseType, deleteFinanceTransaction, quickCreateWorker, setFinanceSubcategoryValue, setTransactionAlias } from '@/lib/repo'
 import { SUBCATEGORY_FIELDS, paymentCategoryLabel } from '@/lib/constants'
 import { byId, buildingName } from '@/lib/select'
 import { formatDate } from '@/lib/dates'
@@ -21,6 +21,9 @@ import type { Building, Mold, OtherExpenseType, Owner, SyncedTransaction, Worker
 import { canAutoAssign, suggestFinanceAssignment } from '@/lib/financeMatching'
 import { rankRecentBuildings } from '@/lib/financeMatching'
 import type { TransactionAlias } from '@/lib/types'
+import { clampSplitPrefill } from '@/lib/paymentSplit'
+import { moldOutstanding } from '@/lib/compute/profit'
+import { useAllTransactions } from '@/lib/hooks'
 
 /** Tries to match a tag against entity lists and returns a suggested id/value. */
 function matchTag(
@@ -90,6 +93,7 @@ interface AssignPopupProps {
   aliases: TransactionAlias[]
   onDelete: () => void
   onClose: () => void
+  onPrevious: () => void
   onNext: () => void
 }
 
@@ -105,10 +109,12 @@ export function AssignPopup({
   aliases,
   onDelete,
   onClose,
+  onPrevious,
   onNext,
 }: AssignPopupProps) {
   const fields = SUBCATEGORY_FIELDS[txn.subCategory] ?? []
   const ownersById = React.useMemo(() => byId(owners), [owners])
+  const allTransactions = useAllTransactions()
 
   const financeSuggestion = React.useMemo(() => suggestFinanceAssignment(txn, { buildings, owners, workers, molds, aliases }), [txn, buildings, owners, workers, molds, aliases])
   const suggestions = React.useMemo(
@@ -124,6 +130,9 @@ export function AssignPopup({
   const [saving, setSaving] = React.useState(false)
   const [aliasSaved, setAliasSaved] = React.useState(false)
   const [error, setError] = React.useState('')
+  const [splitMode, setSplitMode] = React.useState(false)
+  const [explicitAdvance, setExplicitAdvance] = React.useState(false)
+  const [allocations, setAllocations] = React.useState<{ buildingId: string; moldId: string; amount: number }[]>([])
 
   // Reset assignment fields when the selected transaction or suggestions change.
   React.useEffect(() => {
@@ -135,14 +144,23 @@ export function AssignPopup({
     setSaving(false)
     setAliasSaved(false)
     setError('')
+    setSplitMode(false)
+    setExplicitAdvance(false)
+    setAllocations([])
   }, [txn.id, suggestions.buildingId, suggestions.moldId, suggestions.workerId])
 
   const buildingMolds = molds.filter((m) => m.buildingId === buildingId)
   const isCredit = txn.direction === 'credit'
   const needsReview = txn.assignmentStatus === 'needsReview'
+  const splitChildren = allTransactions.filter((row) => row.splitGroupId === txn.splitGroupId && row.splitRole === 'child')
+  const splitAssigned = splitChildren.reduce((sum, row) => sum + row.amount, 0)
+  const splitRemaining = Math.max(0, txn.amount - splitAssigned)
+  const allocationTotal = allocations.reduce((sum, row) => sum + row.amount, 0)
+  const allocationRemainder = Math.max(0, splitRemaining - allocationTotal)
 
   const canAssign =
     (!fields.includes('building') || !!buildingId) &&
+    (!fields.includes('mold') || !!moldId) &&
     (!fields.includes('worker') || !!workerId) &&
     (!fields.includes('materialDescription') || material.trim().length > 0) &&
     (!fields.includes('otherExpenseType') || !!otherType)
@@ -179,6 +197,33 @@ export function AssignPopup({
       throw e
     }
   }
+
+  async function doSplit() {
+    if (!allocations.length && !explicitAdvance) {
+      setError('Add a floor allocation or explicitly record the remainder as an advance.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      await allocateOwnerPaymentSplits(txn.id, allocations.map((allocation) => {
+        const mold = molds.find((item) => item.id === allocation.moldId)
+        if (!mold) throw new Error('Choose a valid floor for every allocation.')
+        return { ...allocation, outstanding: moldOutstanding(mold, allTransactions) }
+      }), { explicitAdvance })
+      onNext()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not split owner payment.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function addAllocation() {
+    setAllocations((current) => [...current, { buildingId: '', moldId: '', amount: 0 }])
+  }
+
+  const duplicateAllocationTarget = allocations.some((allocation, index) => !!allocation.moldId && allocations.some((other, otherIndex) => otherIndex !== index && other.moldId === allocation.moldId))
 
   async function doAutoAssign() {
     if (!canAutoAssign(txn, financeSuggestion)) return
@@ -225,22 +270,13 @@ export function AssignPopup({
     <Dialog open onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle className="flex items-center justify-between text-base">
-            <span>
-              Assign transaction
-              <span className="ml-2 text-xs font-normal text-muted-foreground">
-                {index + 1} / {total}
-              </span>
-            </span>
-            <div className="flex items-center gap-1">
-              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={onNext} aria-label="Previous">
-                <ChevronLeft className="size-4" />
-              </Button>
-              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={onNext} aria-label="Next">
-                <ChevronRight className="size-4" />
-              </Button>
+          <div className="flex items-center justify-between pr-8">
+            <DialogTitle className="text-base">Assign transaction <span className="ml-2 text-xs font-normal text-muted-foreground">{index + 1} / {total}</span></DialogTitle>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="icon" className="h-8 w-8" onClick={onPrevious} aria-label="Previous transaction"><ChevronLeft className="size-4" /></Button>
+              <Button variant="outline" size="icon" className="h-8 w-8" onClick={onNext} aria-label="Next transaction"><ChevronRight className="size-4" /></Button>
             </div>
-          </DialogTitle>
+          </div>
         </DialogHeader>
 
         {/* Transaction summary */}
@@ -301,8 +337,39 @@ export function AssignPopup({
           </p>
         )}
 
-        {/* Assignment fields */}
-        <div className="space-y-2.5">
+        {txn.subCategory === 'OwnerReceipt' && <div className="flex items-center justify-between rounded-lg border p-3">
+          <div><p className="text-sm font-medium">Allocate across floors</p><p className="text-xs text-muted-foreground">Create one receipt per selected floor.</p></div>
+          <button type="button" role="switch" aria-checked={splitMode} onClick={() => setSplitMode((value) => !value)} className={`relative h-6 w-11 rounded-full transition ${splitMode ? 'bg-primary' : 'bg-input'}`}><span className={`absolute top-0.5 size-5 rounded-full bg-white transition ${splitMode ? 'left-5' : 'left-0.5'}`} /></button>
+        </div>}
+
+        {splitMode && txn.subCategory === 'OwnerReceipt' ? <div className="space-y-3 rounded-xl border p-3">
+          <div className="flex items-center justify-between text-xs"><span className="text-muted-foreground">Payment remaining</span><strong>{money(splitRemaining)}</strong></div>
+          {allocations.map((allocation, index) => {
+            const selectedMold = molds.find((item) => item.id === allocation.moldId)
+            const oldChildAmount = splitChildren.find((child) => child.buildingId === allocation.buildingId && child.moldId === allocation.moldId)?.amount ?? 0
+            const outstanding = selectedMold ? moldOutstanding(selectedMold, allTransactions) + oldChildAmount : 0
+            const otherAllocations = allocations.reduce((sum, item, itemIndex) => sum + (itemIndex === index ? 0 : item.amount), 0)
+            const maxAmount = Math.min(outstanding, Math.max(0, splitRemaining - otherAllocations))
+            return <div key={index} className="space-y-2 rounded-lg bg-muted/30 p-2.5">
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="Building"><Combobox options={rankRecentBuildings(buildings, molds).map((building) => ({ value: building.id, label: buildingName(building, ownersById), sublabel: building.location }))} value={allocation.buildingId || undefined} onChange={(value) => setAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { buildingId: value ?? '', moldId: '', amount: 0 } : item))} placeholder="Building" /></Field>
+                <Field label="Floor"><Combobox options={molds.filter((mold) => mold.buildingId === allocation.buildingId && !splitChildren.some((child) => child.moldId === mold.id)).map((mold) => ({ value: mold.id, label: mold.floorName }))} value={allocation.moldId || undefined} onChange={(value) => {
+                  const selected = molds.find((mold) => mold.id === value)
+                  const receivable = selected ? moldOutstanding(selected, allTransactions) + (splitChildren.find((child) => child.buildingId === allocation.buildingId && child.moldId === value)?.amount ?? 0) : 0
+                  const remaining = Math.max(0, splitRemaining - otherAllocations)
+                  setAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, moldId: value ?? '', amount: clampSplitPrefill(receivable, remaining) } : item))
+                }} disabled={!allocation.buildingId} placeholder="Floor" /></Field>
+              </div>
+              <div className="grid grid-cols-[1fr_auto] items-end gap-2"><Field label="Allocation"><Input type="number" min="0" max={maxAmount} step="0.01" value={allocation.amount || ''} onChange={(event) => setAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, amount: Number(event.target.value) || 0 } : item))} /></Field><Button type="button" size="sm" variant="ghost" onClick={() => setAllocations((current) => current.filter((_, itemIndex) => itemIndex !== index))}>Remove</Button></div>
+              <p className="text-[11px] text-muted-foreground">Current outstanding: {money(outstanding)}</p>
+            </div>
+          })}
+          <Button type="button" variant="outline" className="w-full" onClick={addAllocation}>Add another floor</Button>
+          <div className="flex items-center justify-between rounded-lg bg-muted/40 p-2.5 text-sm"><span>Remaining after allocations</span><strong>{money(allocationRemainder)}</strong></div>
+          {allocationRemainder > 0 && <label className="flex items-start gap-2 rounded-lg border border-amber-500/30 p-2.5 text-xs"><input type="checkbox" checked={explicitAdvance} onChange={(event) => setExplicitAdvance(event.target.checked)} className="mt-0.5" /><span>Record the remaining {money(allocationRemainder)} as an explicit unassigned advance.</span></label>}
+          {duplicateAllocationTarget && <p className="text-xs text-destructive">A floor can only appear once per split.</p>}
+          <Button type="button" className="w-full" disabled={!allocations.length && !explicitAdvance || duplicateAllocationTarget || allocations.some((allocation) => !allocation.buildingId || !allocation.moldId || allocation.amount <= 0) || saving} onClick={() => void doSplit()}>{saving ? 'Saving allocations…' : 'Save floor allocations'}</Button>
+        </div> : <div className="space-y-2.5">
           {fields.includes('building') && (
             <Field label="Building">
               <Combobox
@@ -374,7 +441,7 @@ export function AssignPopup({
               Unknown subcategory &ldquo;{txn.subCategory}&rdquo; — assign to acknowledge.
             </p>
           )}
-        </div>
+        </div>}
 
         <div className="flex flex-wrap gap-2">
           {canAutoAssign(txn, financeSuggestion) && <Button onClick={doAutoAssign} disabled={saving} size="sm">Auto-assign safe match</Button>}

@@ -19,6 +19,7 @@ import {
 } from './constants'
 import { now } from './ids'
 import { getCategoryMap, getDeletedFinanceTransactionIds, getFinanceCategoryMap, getFinanceImportTag, setCategoryMap, setFinanceCategoryMap, getFinanceTransactions, upsertFinanceTransactions, getFinanceReconciliationData, reconcileFinanceTransactions } from './repo'
+import { splitAssignedTotal } from './paymentSplit'
 import type { SubCategory, SyncedTransaction, TxnDirection } from './types'
 import { reconcileImportedRows } from './financeReconciliation'
 import { getActiveAccountId, getActiveUid } from './accountContext'
@@ -331,14 +332,16 @@ export async function syncConstruction(raw: RawTxn[]): Promise<Omit<SyncResult, 
   for (const r of raw) {
     if (deletedIds.has(r.id)) continue
     const ts = now()
-    const existing = existingById.get(r.id)
+    const existing = existingById.get(r.id) ?? (r.importFingerprint
+      ? existingRows.find((candidate) => candidate.splitRole === 'source' && candidate.importFingerprint === r.importFingerprint)
+      : undefined)
     if (!existing) {
       const row: SyncedTransaction = { ...r, source: 'financeImport', status: 'confirmed', txnType: r.direction, lastSeenAmount: r.amount, assignmentStatus: 'unassigned', firstSeenAt: ts, updatedAt: ts }
       if (row.subCategory === 'OtherExpense' && r.typeName) {
         const hint = OTHER_EXPENSE_NAME_HINTS[normalizeCategoryName(r.typeName)]
         if (hint) row.otherExpenseType = hint
       }
-      const carry = r.importFingerprint && existingRows.find((candidate) => candidate.importFingerprint === r.importFingerprint && candidate.assignmentStatus === 'assigned' && !incomingIds.has(candidate.id))
+      const carry = r.importFingerprint && existingRows.find((candidate) => candidate.importFingerprint === r.importFingerprint && !candidate.splitGroupId && candidate.assignmentStatus === 'assigned' && !incomingIds.has(candidate.id))
       if (carry) {
         Object.assign(row, { assignmentStatus: 'assigned', buildingId: carry.buildingId, moldId: carry.moldId, workerId: carry.workerId, materialDescription: carry.materialDescription, otherExpenseType: carry.otherExpenseType ?? row.otherExpenseType })
         retireFingerprints.push(carry.id)
@@ -349,7 +352,24 @@ export async function syncConstruction(raw: RawTxn[]): Promise<Omit<SyncResult, 
       continue
     }
     const amountChanged = existing.lastSeenAmount !== r.amount
-    const row: SyncedTransaction = { ...existing, ...r, source: 'financeImport', status: existing.status ?? 'confirmed', txnType: r.direction, lastSeenAmount: r.amount, updatedAt: ts }
+    const row: SyncedTransaction = { ...existing, ...r, id: existing.id, source: 'financeImport', status: existing.status ?? 'confirmed', txnType: r.direction, lastSeenAmount: r.amount, updatedAt: ts }
+    if (existing.splitRole === 'source' && existing.splitGroupId) {
+      const childTotal = splitAssignedTotal(existingRows
+        .filter((candidate) => candidate.splitGroupId === existing.splitGroupId && candidate.splitRole === 'child')
+        .map((child) => ({ amount: child.amount })))
+      row.splitGroupId = existing.splitGroupId
+      row.splitRole = 'source'
+      row.splitTotalAssigned = childTotal
+      row.splitRemainingAmount = Math.max(0, row.amount - childTotal)
+      row.buildingId = undefined
+      row.moldId = undefined
+      if (childTotal > row.amount) {
+        row.assignmentStatus = 'needsReview'
+        flagged += 1
+      } else if (existing.assignmentStatus !== 'needsReview') {
+        row.assignmentStatus = row.splitRemainingAmount <= (existing.splitAdvanceAmount ?? 0) ? 'assigned' : 'unassigned'
+      }
+    }
     if (existing.dateOverride !== undefined) row.date = existing.dateOverride
     if (existing.amountOverride !== undefined) row.amount = existing.amountOverride
     if (existing.descriptionOverride !== undefined) row.description = existing.descriptionOverride || undefined

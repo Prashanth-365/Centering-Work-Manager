@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { CheckCircle2, Filter, Inbox, Pencil, Plus, RefreshCw, Trash2, Undo2, WandSparkles } from 'lucide-react'
+import { CheckCircle2, Filter, Inbox, Plus, RefreshCw, WandSparkles } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
 import { Badge } from '@/components/ui/badge'
@@ -8,7 +8,12 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { where, type QueryConstraint } from 'firebase/firestore'
 import { AssignPopup } from './AssignPopup'
+import { PaymentRow } from './PaymentRow'
+import { PaymentEditDialog, type PaymentEditValues } from './PaymentEditDialog'
+import { PaymentDetailsDialog } from './PaymentDetailsDialog'
+import { PaymentSplitEditDialog } from './PaymentSplitEditDialog'
 import {
   useAllMolds,
   useBuildings,
@@ -18,11 +23,11 @@ import {
   useAllTransactions,
   usePendingPayments,
   useDuplicatePayments,
-  useTransactions,
+  useAssignedTransactionsPage,
   useTransactionAliases,
   useWorkers,
 } from '@/lib/hooks'
-import { autoAssignFinanceTransactions, deleteFinanceTransaction, unassignTransaction, updateCompletedTransaction, updateSettlementStatus, markFinanceDuplicateResolved, resolveAmbiguousFinanceDuplicate } from '@/lib/repo'
+import { autoAssignFinanceTransactions, deleteFinanceTransactions, reassignCompletedTransaction, updateSettlementStatus, markFinanceDuplicateResolved, resolveAmbiguousFinanceDuplicate } from '@/lib/repo'
 import { reconcilePendingFinanceTransactions } from '@/lib/sync'
 import { canAutoAssign, suggestFinanceAssignment } from '@/lib/financeMatching'
 import { toast } from '@/lib/toast'
@@ -30,86 +35,12 @@ import { byId, buildingName } from '@/lib/select'
 import { formatDate } from '@/lib/dates'
 import { money, moneyTone } from '@/lib/format'
 import { assignedSettledTransactions } from '@/lib/settlement'
-import type { OtherExpenseType, SubCategory, SyncedTransaction } from '@/lib/types'
+import type { OtherExpenseType, SyncedTransaction } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { PaymentTransactionDialog } from '@/components/PaymentTransactionDialog'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { MoneyText } from '@/components/MoneyText'
 import { paymentCategoryLabel } from '@/lib/constants'
-
-/** Compact row in the review queue list. */
-function ReviewRow({
-  txn,
-  buildingsById,
-  ownersById,
-  workersById,
-  moldsById,
-  onClick,
-}: {
-  txn: SyncedTransaction
-  buildingsById: Map<string, import('@/lib/types').Building>
-  ownersById: Map<string, import('@/lib/types').Owner>
-  workersById: Map<string, import('@/lib/types').Worker>
-  moldsById: Map<string, import('@/lib/types').Mold>
-  onClick: () => void
-}) {
-  const isCredit = txn.direction === 'credit'
-  const needsReview = txn.assignmentStatus === 'needsReview'
-
-  let target = '—'
-  if (txn.buildingId) {
-    const b = buildingName(buildingsById.get(txn.buildingId), ownersById)
-    const m = txn.moldId ? moldsById.get(txn.moldId)?.floorName : undefined
-    target = m ? `${b} · ${m}` : b
-  } else if (txn.workerId) {
-    target = workersById.get(txn.workerId)?.name ?? 'Worker'
-  }
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="w-full rounded-xl border border-border bg-card p-3.5 text-left shadow-card transition hover:border-primary/50 hover:shadow-md active:scale-[0.99]"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1">
-            <Badge variant={isCredit ? 'success' : 'secondary'} className="text-xs">
-              {paymentCategoryLabel(txn.subCategory)}
-            </Badge>
-            {needsReview && (
-              <Badge variant="warning" className="text-xs">
-                <RefreshCw className="size-3" />
-                changed
-              </Badge>
-            )}
-          </div>
-          <p className="mt-1 truncate text-xs text-muted-foreground">
-            {formatDate(txn.date)}
-            {txn.description ? ` · ${txn.description}` : ''}
-          </p>
-          {(txn.tags ?? []).length > 0 && (
-            <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
-              {txn.tags!.join(' · ')}
-            </p>
-          )}
-          {target !== '—' && (
-            <p className="mt-0.5 truncate text-xs font-medium text-foreground/80">{target}</p>
-          )}
-        </div>
-        <span
-          className={cn(
-            'shrink-0 font-bold tabular-nums',
-            moneyTone(txn.amount),
-          )}
-        >
-          {money(txn.amount)}
-        </span>
-      </div>
-    </button>
-  )
-}
 
 export function Payments() {
   const [params] = useSearchParams()
@@ -134,12 +65,53 @@ export function Payments() {
   const [filterType, setFilterType] = React.useState(params.get('type') ?? '')
   const [mode, setMode] = React.useState(params.get('mode') ?? '')
   const [filtersOpen, setFiltersOpen] = React.useState(false)
-  const [pageSize, setPageSize] = React.useState(30)
-  const transactions = useTransactions()
-  const assigned = React.useMemo(() => assignedSettledTransactions(transactions), [transactions])
-  const [shownCount, setShownCount] = React.useState(30)
-  const assignedLoading = false
-  const refreshAssigned = React.useCallback(() => undefined, [])
+  const [tab, setTab] = React.useState(() => (params.get('tab') === 'assigned' || params.get('tab') === 'completed' ? 'completed' : 'review'))
+  const [selectedIds, setSelectedIds] = React.useState<string[]>([])
+  const [bulkDeleteOpen, setBulkDeleteOpen] = React.useState(false)
+  const selectionMode = selectedIds.length > 0
+  const assignedConstraints = React.useMemo<QueryConstraint[]>(() => {
+    const constraints: QueryConstraint[] = []
+    if (category) constraints.push(where('subCategory', '==', category))
+    if (subcategory && category === 'OwnerReceipt') {
+      const ownerBuildingIds = buildings.filter((building) => building.ownerId === subcategory).map((building) => building.id)
+      if (ownerBuildingIds.length <= 30) constraints.push(ownerBuildingIds.length ? where('buildingId', 'in', ownerBuildingIds) : where('buildingId', '==', '__no_matching_building__'))
+    } else if (subcategory && ['Wage', 'Advance', 'Food', 'Transport', 'Rent'].includes(category)) {
+      constraints.push(where('workerId', '==', subcategory))
+    } else if (subcategory && category === 'Material') {
+      constraints.push(where('materialDescription', '==', subcategory))
+    } else if (subcategory && category === 'OtherExpense') {
+      constraints.push(where('otherExpenseType', '==', subcategory))
+    }
+    if (filterBuildingId) constraints.push(where('buildingId', '==', filterBuildingId))
+    if (filterMoldId) constraints.push(where('moldId', '==', filterMoldId))
+    if (filterWorkerId) constraints.push(where('workerId', '==', filterWorkerId))
+    if (from) constraints.push(where('date', '>=', from))
+    if (to) constraints.push(where('date', '<=', to))
+    if (mode) constraints.push(where('settlementMode', '==', mode))
+    if (filterType && category === 'Material') constraints.push(where('materialDescription', '==', filterType))
+    if (filterType && category === 'OtherExpense') constraints.push(where('otherExpenseType', '==', filterType))
+    return constraints
+  }, [category, subcategory, filterBuildingId, filterMoldId, filterWorkerId, filterType, from, to, mode, buildings])
+  const assignedFilterKey = JSON.stringify([category, subcategory, filterBuildingId, filterMoldId, filterWorkerId, filterType, from, to, mode])
+  const assignedPage = useAssignedTransactionsPage(30, assignedConstraints, assignedFilterKey)
+  const assigned = React.useMemo(() => assignedSettledTransactions(assignedPage.rows), [assignedPage.rows])
+  const assignedLoading = assignedPage.loading
+  const refreshAssigned = assignedPage.refresh
+  const loadMoreRef = React.useRef<HTMLDivElement>(null)
+
+  React.useEffect(() => {
+    setSelectedIds([])
+  }, [assignedFilterKey])
+
+  React.useEffect(() => {
+    const target = loadMoreRef.current
+    if (!target || !assignedPage.hasMore || assignedPage.loading || tab !== 'completed') return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) void assignedPage.loadMore()
+    }, { rootMargin: '300px' })
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [assignedPage.hasMore, assignedPage.loading, assignedPage.loadMore, tab])
 
   const buildingsById = React.useMemo(() => byId(buildings), [buildings])
   const ownersById = React.useMemo(() => byId(owners), [owners])
@@ -147,15 +119,20 @@ export function Payments() {
   const moldsById = React.useMemo(() => byId(molds), [molds])
 
   // Deep-link state (Dashboard overhead → assigned tab, filtered by category + period).
-  const [tab, setTab] = React.useState(() => (params.get('tab') === 'assigned' || params.get('tab') === 'completed' ? 'completed' : 'review'))
   const [popupIdx, setPopupIdx] = React.useState<number | null>(null)
   const [detailAssigned, setDetailAssigned] = React.useState<SyncedTransaction | null>(null)
   const [editingAssigned, setEditingAssigned] = React.useState<SyncedTransaction | null>(null)
-  const [deletingAssigned, setDeletingAssigned] = React.useState<SyncedTransaction | null>(null)
-  const [editDate, setEditDate] = React.useState('')
-  const [editAmount, setEditAmount] = React.useState('')
-  const [editDescription, setEditDescription] = React.useState('')
+  const [editingSplitChild, setEditingSplitChild] = React.useState<SyncedTransaction | null>(null)
+  const splitSource = editingSplitChild?.splitSourceId
+    ? allTransactions.find((transaction) => transaction.id === editingSplitChild.splitSourceId) ?? null
+    : editingSplitChild?.splitGroupId
+      ? allTransactions.find((transaction) => transaction.splitGroupId === editingSplitChild.splitGroupId && transaction.splitRole === 'source') ?? null
+      : null
+  const splitChildren = editingSplitChild?.splitGroupId
+    ? allTransactions.filter((transaction) => transaction.splitGroupId === editingSplitChild.splitGroupId && transaction.splitRole === 'child')
+    : []
   const [editBusy, setEditBusy] = React.useState(false)
+  const [deletingAssigned, setDeletingAssigned] = React.useState<SyncedTransaction | null>(null)
   const [selectedDuplicate, setSelectedDuplicate] = React.useState<SyncedTransaction | null>(null)
   const [duplicateBusy, setDuplicateBusy] = React.useState(false)
   const reviewCount = queue.length + pendingPayments.length + duplicatePayments.length
@@ -185,19 +162,13 @@ export function Payments() {
     }
   }
 
-  function openAssignedEdit(transaction: SyncedTransaction) {
-    setEditingAssigned(transaction)
-    setEditDate(transaction.date)
-    setEditAmount(String(transaction.amount))
-    setEditDescription(transaction.description ?? '')
-  }
-
-  async function saveAssignedEdit() {
+  async function saveAssignedEdit(values: PaymentEditValues) {
     if (!editingAssigned) return
     setEditBusy(true)
     try {
-      await updateCompletedTransaction(editingAssigned.id, { date: editDate, amount: Number(editAmount), description: editDescription })
+      await reassignCompletedTransaction(editingAssigned.id, values)
       setEditingAssigned(null)
+      refreshAssigned()
       toast.success('Payment updated.')
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not update payment.')
@@ -206,15 +177,20 @@ export function Payments() {
     }
   }
 
-  async function deleteAssignedPayment() {
-    if (!deletingAssigned) return
+  function toggleSelected(id: string) {
+    setSelectedIds((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id])
+  }
+
+  async function deleteSelectedPayments() {
+    if (!selectedIds.length) return
     try {
-      await deleteFinanceTransaction(deletingAssigned.id)
-      setDeletingAssigned(null)
-      toast.success('Payment deleted.')
+      await deleteFinanceTransactions(selectedIds)
+      setSelectedIds([])
+      setBulkDeleteOpen(false)
+      refreshAssigned()
+      toast.success(`${selectedIds.length} payment${selectedIds.length === 1 ? '' : 's'} deleted.`)
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not delete payment.')
-      setDeletingAssigned(null)
+      toast.error(error instanceof Error ? error.message : 'Could not delete selected payments.')
     }
   }
 
@@ -276,10 +252,7 @@ export function Payments() {
     return []
   }, [assigned, category, buildingsById, ownersById, workersById])
 
-  const selectedOwnerBuildings = React.useMemo(() => buildings.filter((building) => {
-    const ownerReceipt = assigned.find((txn) => txn.subCategory === 'OwnerReceipt' && txn.buildingId === building.id)
-    return selectedCategory !== 'OwnerReceipt' || (!!ownerReceipt && (!subcategory || building.ownerId === subcategory))
-  }), [buildings, assigned, selectedCategory, subcategory])
+  const selectedOwnerBuildings = React.useMemo(() => buildings.filter((building) => selectedCategory !== 'OwnerReceipt' || !subcategory || building.ownerId === subcategory), [buildings, selectedCategory, subcategory])
   const availableMolds = React.useMemo(() => molds.filter((mold) => !filterBuildingId || mold.buildingId === filterBuildingId), [molds, filterBuildingId])
   const availableWorkers = React.useMemo(() => workers.filter((worker) => !selectedCategory || !['Wage', 'Advance', 'Food', 'Transport', 'Rent'].includes(selectedCategory) || assigned.some((txn) => txn.subCategory === selectedCategory && txn.workerId === worker.id)), [workers, assigned, selectedCategory])
 
@@ -296,6 +269,7 @@ export function Payments() {
   }
 
   const total = filteredAssigned.reduce((s, t) => s + t.amount, 0)
+  const subcategoryQuerySupported = !subcategory || category !== 'OwnerReceipt' || buildings.filter((building) => building.ownerId === subcategory).length <= 30
   const [reconciling, setReconciling] = React.useState(false)
 
   async function runReconciliation() {
@@ -359,15 +333,10 @@ export function Payments() {
                 {pendingPayments.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Awaiting confirmation ({pendingPayments.length})</h3>{pendingPayments.map((txn) => <div key={txn.id} className="flex items-center justify-between gap-2 rounded-lg border p-3"><div><p className="text-sm font-medium">{paymentCategoryLabel(txn.subCategory)} · {txn.payeeName ?? txn.workerId ?? 'Payment'}</p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · <MoneyText value={txn.amount} /> · awaiting confirmation</p></div><Button size="sm" onClick={() => void updateSettlementStatus(txn.id, 'confirmed').then(() => { refreshAssigned(); toast.success('Payment confirmed.') }).catch((error) => toast.error(error instanceof Error ? error.message : 'Could not confirm payment.'))}>Confirm</Button></div>)}</section>}
                 {duplicatePayments.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Duplicates / ambiguous imports ({duplicatePayments.length})</h3>{duplicatePayments.map((txn) => <button key={txn.id} type="button" className="w-full rounded-lg border p-3 text-left" onClick={() => setSelectedDuplicate(txn)}><p className="text-sm font-medium">{paymentCategoryLabel(txn.subCategory)} · <MoneyText value={txn.amount} /></p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · {txn.reconciliationCandidateIds?.length ? 'Choose the matching payment' : 'Possible duplicate — resolve manually'}</p></button>)}</section>}
                 {sortedQueue.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Imported transactions to assign ({sortedQueue.length})</h3>{sortedQueue.map((t, i) => (
-                  <ReviewRow
-                    key={t.id}
-                    txn={t}
-                    buildingsById={buildingsById}
-                    ownersById={ownersById}
-                    workersById={workersById}
-                    moldsById={moldsById}
-                    onClick={() => setPopupIdx(i)}
-                  />
+                  <div key={t.id} className="relative">
+                    <PaymentRow transaction={t} location={targetLabel(t)} onClick={() => setPopupIdx(i)} />
+                    {t.assignmentStatus === 'needsReview' && <Badge className="pointer-events-none absolute right-3 top-2" variant="warning">Changed</Badge>}
+                  </div>
                 ))}</section>}
                 {popupIdx !== null && (
                   <AssignPopup
@@ -381,6 +350,7 @@ export function Payments() {
                     otherTypes={otherTypes}
                     aliases={aliases}
                     onClose={() => setPopupIdx(null)}
+                    onPrevious={() => setPopupIdx((current) => current === null ? null : Math.max(0, current - 1))}
                     onDelete={() => {
                       const next = popupIdx + 1
                       if (next < sortedQueue.length) setPopupIdx(next)
@@ -434,87 +404,49 @@ export function Payments() {
                     </div>
                   </DialogContent>
                 </Dialog>
-                <div className="flex items-center justify-between gap-3"><p className="text-xs text-muted-foreground">Showing {Math.min(shownCount, filteredAssigned.length)} of {filteredAssigned.length} matching payments.</p><label className="flex items-center gap-2 text-xs text-muted-foreground">Page size<Select value={String(pageSize)} onValueChange={(value) => { const size = Number(value); setPageSize(size); setShownCount(size) }}><SelectTrigger className="h-9 w-20"><SelectValue /></SelectTrigger><SelectContent>{[10, 30, 50, 100].map((size) => <SelectItem key={size} value={String(size)}>{size}</SelectItem>)}</SelectContent></Select></label></div>
-                {assigned.length === 0 && assignedLoading && <p className="py-4 text-center text-sm text-muted-foreground">Loading assigned transactions…</p>}
-
-                {/* Result count + total */}
-                <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
-                  <span>{filteredAssigned.length} of {assigned.length}</span>
-                  <span className={cn('tabular font-medium', moneyTone(total))}>{money(total)}</span>
+                <div className="flex items-center justify-between rounded-xl border bg-muted/30 px-3.5 py-3">
+                  <div><p className="text-xs text-muted-foreground">Loaded payments</p><p className="text-sm font-semibold">{filteredAssigned.length}{assignedPage.hasMore ? '+' : ''}</p></div>
+                  <div className="text-right"><p className="text-xs text-muted-foreground">Loaded total</p><p className={cn('tabular text-sm font-semibold', moneyTone(total))}>{money(total)}</p></div>
                 </div>
+                {selectionMode && <div className="sticky top-2 z-10 flex items-center justify-between rounded-xl border bg-card p-3 shadow-card"><span className="text-sm font-medium">{selectedIds.length} selected</span><div className="flex gap-2"><Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>Cancel</Button><Button variant="destructive" size="sm" onClick={() => setBulkDeleteOpen(true)}>Delete selected</Button></div></div>}
+                {assignedLoading && assigned.length === 0 && <p className="py-4 text-center text-sm text-muted-foreground">Loading assigned payments…</p>}
+                {assignedPage.error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"><p>Could not load more payments.</p><Button variant="outline" size="sm" className="mt-2" onClick={assignedPage.retry}>Retry</Button></div>}
 
-                {filteredAssigned.length === 0 ? (
+                {!subcategoryQuerySupported ? <EmptyState icon={Inbox} title="Owner has too many buildings to filter at once" description="Choose a building from Advanced filters instead." /> : filteredAssigned.length === 0 ? (
                   <EmptyState icon={Inbox} title="No matches" description="Try adjusting the date range or categories." />
-                ) : filteredAssigned.slice(0, shownCount).length > 0 ? (
-                  <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-                    {filteredAssigned.slice(0, shownCount).map((t) => (
-                      <div key={t.id} className="flex items-center gap-2 px-3.5 py-2.5">
-                        <div className="min-w-0 flex-1">
-                          <button type="button" className="flex flex-wrap items-center gap-1.5 text-left" onClick={() => setDetailAssigned(t)}>
-                            <Badge variant={t.direction === 'credit' ? 'success' : 'muted'}>{paymentCategoryLabel(t.subCategory)}</Badge>
-                            {t.settlementMode && <Badge variant="outline">{t.settlementMode}</Badge>}
-                            {t.status === 'duplicate' && <Badge variant="warning">duplicate</Badge>}
-                            {t.source && t.source !== 'financeImport' && t.status !== 'duplicate' && <Badge variant={t.status === 'provisional' ? 'warning' : 'secondary'}>{t.status ?? 'confirmed'}</Badge>}
-                            <span className="truncate text-sm font-medium">{targetLabel(t)}</span>
-                          </button>
-                          <p className="text-xs text-muted-foreground">{formatDate(t.date)}{t.description ? ` · ${t.description}` : ''}</p>
-                        </div>
-                        <span className={cn('tabular text-sm font-semibold', moneyTone(t.amount))}>{money(t.amount)}</span>
-                        <button
-                          type="button"
-                          onClick={() => openAssignedEdit(t)}
-                          className="flex size-8 items-center justify-center rounded-full text-muted-foreground transition hover:bg-accent"
-                          aria-label="Edit payment"
-                        >
-                          <Pencil className="size-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeletingAssigned(t)}
-                          className="flex size-8 items-center justify-center rounded-full text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive"
-                          aria-label="Delete payment"
-                        >
-                          <Trash2 className="size-4" />
-                        </button>
-                        <button
-                          onClick={() => void unassignTransaction(t.id).then(refreshAssigned).catch((error) => toast.error(error instanceof Error ? error.message : 'Could not unassign transaction.'))}
-                          className="flex size-8 items-center justify-center rounded-full text-muted-foreground transition hover:bg-accent"
-                          aria-label="Unassign"
-                        >
-                          <Undo2 className="size-4" />
-                        </button>
-                      </div>
+                ) : filteredAssigned.length > 0 ? (
+                  <div className="space-y-2">
+                    {filteredAssigned.map((transaction) => (
+                      <PaymentRow
+                        key={transaction.id}
+                        transaction={transaction}
+                        location={targetLabel(transaction)}
+                        selected={selectedIds.includes(transaction.id)}
+                        onClick={() => selectionMode ? toggleSelected(transaction.id) : setDetailAssigned(transaction)}
+                        onLongPress={() => setSelectedIds((current) => current.includes(transaction.id) ? current : [...current, transaction.id])}
+                      />
                     ))}
                   </div>
                 ) : null}
-                {filteredAssigned.length > shownCount && <Button variant="outline" className="w-full" onClick={() => setShownCount((count) => count + pageSize)}>Show more</Button>}
+                <div ref={loadMoreRef} className="h-1" />
+                {assignedLoading && assigned.length > 0 && <p className="py-2 text-center text-xs text-muted-foreground">Loading more…</p>}
+                {!assignedPage.hasMore && filteredAssigned.length > 0 && <p className="py-2 text-center text-xs text-muted-foreground">All matching payments loaded</p>}
               </>
             )}
           </TabsContent>
         </Tabs>
-        <PaymentTransactionDialog transaction={detailAssigned} location={detailAssigned ? targetLabel(detailAssigned) : ''} onClose={() => setDetailAssigned(null)} />
-        <Dialog open={!!editingAssigned} onOpenChange={(open) => { if (!open && !editBusy) setEditingAssigned(null) }}>
-          <DialogContent>
-            <DialogHeader><DialogTitle>Edit payment</DialogTitle></DialogHeader>
-            <div className="space-y-3">
-              <p className="text-sm text-muted-foreground">{editingAssigned ? paymentCategoryLabel(editingAssigned.subCategory) : ''} · {editingAssigned ? targetLabel(editingAssigned) : ''}</p>
-              <label className="block text-sm">Date<Input type="date" value={editDate} onChange={(event) => setEditDate(event.target.value)} className="mt-1" /></label>
-              <label className="block text-sm">Amount<Input type="number" min="0.01" step="0.01" value={editAmount} onChange={(event) => setEditAmount(event.target.value)} className="mt-1" /></label>
-              <label className="block text-sm">Description<Input value={editDescription} onChange={(event) => setEditDescription(event.target.value)} className="mt-1" /></label>
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" disabled={editBusy} onClick={() => setEditingAssigned(null)}>Cancel</Button>
-              <Button type="button" disabled={editBusy || !editDate || !editAmount || Number(editAmount) <= 0} onClick={() => void saveAssignedEdit()}>{editBusy ? 'Saving…' : 'Save changes'}</Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-        <ConfirmDialog
-          open={!!deletingAssigned}
-          onOpenChange={(open) => { if (!open) setDeletingAssigned(null) }}
-          title="Delete this payment?"
-          description="The payment will be removed from financial totals and the building receivable will be recalculated."
-          onConfirm={() => { void deleteAssignedPayment() }}
+        <PaymentDetailsDialog
+          transaction={detailAssigned}
+          location={detailAssigned ? targetLabel(detailAssigned) : ''}
+          onClose={() => setDetailAssigned(null)}
+          onEdit={() => { if (detailAssigned) setEditingAssigned(detailAssigned); setDetailAssigned(null) }}
+          onEditSplit={() => { if (detailAssigned?.splitRole === 'child') setEditingSplitChild(detailAssigned); setDetailAssigned(null) }}
+          onDelete={() => { if (detailAssigned) setDeletingAssigned(detailAssigned); setDetailAssigned(null) }}
         />
+        <PaymentSplitEditDialog source={splitSource} children={splitChildren} transactions={allTransactions} buildings={buildings} owners={owners} molds={molds} onClose={() => setEditingSplitChild(null)} onSaved={refreshAssigned} />
+        <PaymentEditDialog transaction={editingAssigned} buildings={buildings} owners={owners} workers={workers} molds={molds} otherTypes={otherTypes} busy={editBusy} onClose={() => setEditingAssigned(null)} onSave={(values) => void saveAssignedEdit(values)} />
+        <ConfirmDialog open={!!deletingAssigned} onOpenChange={(open) => { if (!open) setDeletingAssigned(null) }} title="Delete this payment?" description="The payment will be removed from financial totals and the building receivable will be recalculated." onConfirm={() => { void (async () => { if (!deletingAssigned) return; try { await deleteFinanceTransactions([deletingAssigned.id]); setDeletingAssigned(null); refreshAssigned(); toast.success('Payment deleted.') } catch (error) { toast.error(error instanceof Error ? error.message : 'Could not delete payment.') } })() }} />
+        <ConfirmDialog open={bulkDeleteOpen} onOpenChange={setBulkDeleteOpen} title={`Delete ${selectedIds.length} selected payment${selectedIds.length === 1 ? '' : 's'}?`} description="Split-group children will be deleted together with their source payment." onConfirm={() => { void deleteSelectedPayments() }} />
         {selectedDuplicate && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"><div className="w-full max-w-md space-y-3 rounded-xl bg-card p-4"><h2 className="font-semibold">Resolve possible duplicate</h2><p className="text-sm text-muted-foreground">{paymentCategoryLabel(selectedDuplicate.subCategory)} · {money(selectedDuplicate.amount)} · {formatDate(selectedDuplicate.date)}</p>{(selectedDuplicate.reconciliationCandidateIds ?? []).map((id) => { const candidate = allTransactions.find((row) => row.id === id); if (!candidate) return null; return <Button key={id} disabled={duplicateBusy} className="w-full" variant="outline" onClick={() => void resolveDuplicate(() => candidate.status === 'confirmed' ? markFinanceDuplicateResolved(selectedDuplicate.id, id, 'duplicate') : resolveAmbiguousFinanceDuplicate(selectedDuplicate.id, id), candidate.status === 'confirmed' ? 'Confirmed as a duplicate.' : 'Provisional payment merged.')}>{candidate.status === 'confirmed' ? 'Confirm duplicate of' : 'Match provisional payment'} {candidate.payeeName ?? candidate.workerId ?? candidate.id} · {money(candidate.amount)}</Button> })}{selectedDuplicate.originatedInApp && <Button disabled={duplicateBusy} className="w-full" variant="outline" onClick={() => void resolveDuplicate(() => markFinanceDuplicateResolved(selectedDuplicate.id, selectedDuplicate.originatedInApp!, 'duplicate'), 'Confirmed as a duplicate.')}>Confirm as duplicate of {allTransactions.find((row) => row.id === selectedDuplicate.originatedInApp)?.payeeName ?? 'in-app payment'}</Button>}<Button disabled={duplicateBusy} className="w-full" variant="secondary" onClick={() => void resolveDuplicate(() => markFinanceDuplicateResolved(selectedDuplicate.id, selectedDuplicate.originatedInApp ?? '', 'separate'), 'Marked as separate; it is now in the review queue.')}>Mark as separate payment</Button><Button className="w-full" variant="ghost" onClick={() => setSelectedDuplicate(null)}>Close</Button></div></div>}
       </div>
     </>

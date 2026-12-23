@@ -7,6 +7,8 @@ import type { Attendance, Building, CategoryMap, FinanceSubcategoryValue, Mold, 
 import { DEFAULTS, DEFAULT_SHIFT_BLOCKS, normalizeCategoryName } from './constants'
 import { listDomain, listDeletedFinanceTransactionIds, listDomainPage, saveSettings, softDeleteDomain, softDeleteAttendanceWithBlocks, writeAttendanceWithBlocks, writeDomain, writeDomainBatch, getDomain, getAccountSettings } from './firestoreData'
 import type { DomainCollection } from './firestoreTypes'
+import { splitAdvanceAmount, splitAssignedTotal, splitGroupAllocationTotal, validateSplitAllocations, type FloorSplitAllocation } from './paymentSplit'
+import { moldOutstanding } from './compute/profit'
 import { buildingDatesFromMolds, buildingStatusFromMolds, moldPaymentStatusFromAmounts, moldStatusFromDates, moldStatusWithPayment, validateMoldDates } from './lifecycle'
 
 const currentSettings = async (): Promise<Settings> => (await getAccountSettings<Settings>()) ?? {
@@ -15,7 +17,6 @@ const currentSettings = async (): Promise<Settings> => (await getAccountSettings
   defaultMaxDaysPerWeek: DEFAULTS.maxDaysPerWeek, collectAlertDays: DEFAULTS.collectAlertDays,
   weekStartsOn: DEFAULTS.weekStartsOn, financeImportTag: 'construction', appLock: { enabled: false }, updatedAt: Date.now(),
 }
-
 const create = (name: DomainCollection, id: string, value: object) => writeDomain(name, id, value, { create: true })
 const update = (name: DomainCollection, id: string, value: object) => writeDomain(name, id, value)
 const activeRows = <T>(name: DomainCollection) => listDomain<T>(name)
@@ -157,7 +158,7 @@ export async function setFinanceSubcategoryValue(constructionCategory:SubCategor
 export async function removeFinanceSubcategoryValue(id:string):Promise<void>{await softDeleteDomain('financeSubcategoryValues',id)}
 export async function setTransactionAlias(alias:Omit<TransactionAlias,'id'|'accountId'>):Promise<void>{const items=await activeRows<TransactionAlias>('transactionAliases'),existing=items.find(x=>x.financeCategory===alias.financeCategory&&x.financeSubcategory===alias.financeSubcategory&&x.constructionCategory===alias.constructionCategory&&x.targetType===alias.targetType&&x.targetId===alias.targetId);if(existing)await update('transactionAliases',existing.id,alias);else{const id=uuid();await create('transactionAliases',id,{...alias,id})}}
 export async function removeTransactionAlias(id:string):Promise<void>{await softDeleteDomain('transactionAliases',id)}
-export async function deleteFinanceTransaction(id:string):Promise<void>{const txn=await read<SyncedTransaction>('syncedTransactions',id);if(!txn) return;if(txn.mergedBankTxnId||txn.originatedInApp)throw new Error('Resolve the linked payment before deleting it.');if(txn.source==='financeImport')await update('syncedTransactions',id,{locallyDeleted:true});else await softDeleteDomain('syncedTransactions',id);if(txn.subCategory==='OwnerReceipt'&&txn.buildingId)await reconcileBuilding(txn.buildingId)}
+export async function deleteFinanceTransaction(id:string):Promise<void>{const txn=await read<SyncedTransaction>('syncedTransactions',id);if(!txn) return;if(txn.splitGroupId){await deleteOwnerPaymentSplitGroup(txn.splitGroupId);return}if(txn.mergedBankTxnId||txn.originatedInApp)throw new Error('Resolve the linked payment before deleting it.');if(txn.source==='financeImport')await update('syncedTransactions',id,{locallyDeleted:true});else await softDeleteDomain('syncedTransactions',id);if(txn.subCategory==='OwnerReceipt'&&txn.buildingId)await reconcileBuilding(txn.buildingId)}
 export async function updateCompletedTransaction(id: string, values: Pick<SyncedTransaction, 'date' | 'amount' | 'description'>): Promise<void> {
   const txn = await read<SyncedTransaction>('syncedTransactions', id)
   if (!txn || txn.locallyDeleted || txn.assignmentStatus !== 'assigned' || (txn.status != null && txn.status !== 'confirmed')) throw new Error('This payment is no longer available to edit.')
@@ -172,6 +173,153 @@ export async function updateCompletedTransaction(id: string, values: Pick<Synced
     ...(txn.source === 'financeImport' ? { dateOverride: values.date, amountOverride: values.amount, descriptionOverride: description } : {}),
   })
   if (txn.subCategory === 'OwnerReceipt' && txn.buildingId) await reconcileBuilding(txn.buildingId)
+}
+export interface CompletedPaymentUpdate {
+  date: string
+  amount: number
+  description?: string
+  subCategory: string
+  workerId?: string
+  buildingId?: string
+  moldId?: string
+  materialDescription?: string
+  otherExpenseType?: string
+}
+export async function reassignCompletedTransaction(id: string, values: CompletedPaymentUpdate): Promise<void> {
+  const txn = await read<SyncedTransaction>('syncedTransactions', id)
+  if (!txn || txn.locallyDeleted || txn.assignmentStatus !== 'assigned' || (txn.status != null && txn.status !== 'confirmed')) throw new Error('This payment is no longer available to edit.')
+  if (txn.splitGroupId) throw new Error('Edit split payments from the split-group editor.')
+  if (txn.mergedBankTxnId || txn.originatedInApp) throw new Error('Resolve the linked payment before editing it.')
+  if (!Number.isFinite(values.amount) || values.amount <= 0) throw new Error('Enter an amount greater than zero.')
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(values.date) || new Date(`${values.date}T00:00:00.000Z`).toISOString().slice(0, 10) !== values.date) throw new Error('Enter a valid payment date.')
+  if (values.subCategory === 'OwnerReceipt') {
+    if (!values.buildingId || !values.moldId) throw new Error('Choose a building and floor for owner payments.')
+    const [building, mold] = await Promise.all([read<Building>('buildings', values.buildingId), read<Mold>('molds', values.moldId)])
+    if (!building || !mold || mold.buildingId !== building.id) throw new Error('Choose a floor that belongs to the selected building.')
+  } else if (['Wage', 'Advance', 'Food', 'Transport', 'Rent'].includes(values.subCategory) && !values.workerId) {
+    throw new Error('Choose a worker for this payment category.')
+  }
+  const description = values.description?.trim() ?? ''
+  await update('syncedTransactions', id, {
+    date: values.date, amount: values.amount, subCategory: values.subCategory,
+    direction: values.subCategory === 'OwnerReceipt' ? 'credit' : 'debit',
+    txnType: values.subCategory === 'OwnerReceipt' ? 'credit' : 'debit',
+    assignmentStatus: 'assigned', buildingId: values.buildingId ?? null, moldId: values.moldId ?? null,
+    workerId: values.workerId ?? null, materialDescription: values.materialDescription?.trim() || null,
+    otherExpenseType: values.otherExpenseType ?? null, description: description || undefined,
+    ...(txn.source === 'financeImport' ? { dateOverride: values.date, amountOverride: values.amount, descriptionOverride: description } : {}),
+  })
+  const buildings = new Set([txn.buildingId, values.buildingId].filter((value): value is string => !!value))
+  for (const buildingId of buildings) await reconcileBuilding(buildingId)
+}
+
+export async function allocateOwnerPaymentSplits(sourceId: string, allocations: FloorSplitAllocation[], options: { explicitAdvance?: boolean; replaceExisting?: boolean } = {}): Promise<{ remaining: number; groupId: string }> {
+  const source = await read<SyncedTransaction>('syncedTransactions', sourceId)
+  if (!source || source.subCategory !== 'OwnerReceipt' || source.status === 'failed' || source.status === 'duplicate' || source.locallyDeleted) throw new Error('Owner payment source is not available for splitting.')
+  if (!allocations.length && !options.explicitAdvance) throw new Error('Add a floor allocation or explicitly record the payment as an advance.')
+  validateSplitAllocations(source.amount, allocations, options.explicitAdvance)
+  const targets = await Promise.all(allocations.map(async (allocation) => {
+    const [building, mold] = await Promise.all([read<Building>('buildings', allocation.buildingId), read<Mold>('molds', allocation.moldId)])
+    if (!building || !mold || mold.buildingId !== building.id) throw new Error('Selected floor does not belong to the selected building.')
+    return { allocation, building, mold }
+  }))
+  const targetKeys = targets.map(({ building, mold }) => `${building.id}:${mold.id}`)
+  if (new Set(targetKeys).size !== targetKeys.length) throw new Error('Each floor can only appear once in a split.')
+  const transactions = await getFinanceTransactions()
+  const groupId = source.splitGroupId ?? uuid()
+  if (source.splitGroupId && source.splitRole !== 'source') throw new Error('Only the payment source can be used to update split allocations.')
+  const priorChildren = transactions.filter((row) => row.splitGroupId === groupId && row.splitRole === 'child')
+  const assignedBefore = splitAssignedTotal(priorChildren.map((row) => ({ amount: row.amount })))
+  const updatedChildIds = new Set(targets.map(({ building, mold }) => priorChildren.find((row) => row.buildingId === building.id && row.moldId === mold.id)?.id).filter((id): id is string => !!id))
+  const deletedChildren = options.replaceExisting ? priorChildren.filter((child) => !updatedChildIds.has(child.id)) : []
+  const unchangedTotal = priorChildren.filter((child) => !updatedChildIds.has(child.id) && !deletedChildren.some((deleted) => deleted.id === child.id)).reduce((sum, child) => sum + child.amount, 0)
+  if (splitGroupAllocationTotal([{ amount: unchangedTotal }], allocations) > source.amount) throw new Error('Assigned amounts cannot exceed the remaining payment amount.')
+  const childWrites: { collection: 'syncedTransactions'; id: string; data: SyncedTransaction }[] = []
+  const childUpdates: { collection: 'syncedTransactions'; id: string; data: object }[] = []
+  const childDeletes = deletedChildren.map((child) => ({ collection: 'syncedTransactions' as const, id: child.id }))
+  const reconciledBuildings = new Set<string>()
+  for (const child of [...priorChildren, ...targets.map(({ building }) => ({ buildingId: building.id }))]) if (child.buildingId) reconciledBuildings.add(child.buildingId)
+  let nextAssigned = assignedBefore - deletedChildren.reduce((sum, child) => sum + child.amount, 0)
+  for (const { allocation, building, mold } of targets) {
+    const existingChild = priorChildren.find((row) => row.buildingId === building.id && row.moldId === mold.id)
+    const receipts = transactions.filter((row) => row.id !== source.id && row.subCategory === 'OwnerReceipt' && row.assignmentStatus === 'assigned' && (row.status == null || row.status === 'confirmed') && !row.locallyDeleted && row.moldId === mold.id && row.splitGroupId !== groupId && row.id !== existingChild?.id)
+    const trustedOutstanding = moldOutstanding(mold, receipts)
+    if (allocation.amount > trustedOutstanding) throw new Error(`Allocation for ${mold.floorName} exceeds its current outstanding balance.`)
+    const remainingBefore = source.amount - nextAssigned + (existingChild?.amount ?? 0)
+    if (allocation.amount > remainingBefore) throw new Error('Assigned amounts cannot exceed the remaining payment amount.')
+    const childId = existingChild?.id ?? uuid(), timestamp = Date.now()
+    const child: SyncedTransaction = {
+      ...source, id: childId, splitGroupId: groupId, splitSourceId: source.id, splitRole: 'child', splitAdvanceAmount: 0,
+      amount: allocation.amount, amountOverride: undefined, dateOverride: undefined, descriptionOverride: undefined,
+      buildingId: building.id, moldId: mold.id, assignmentStatus: 'assigned', status: source.status ?? 'confirmed',
+      direction: 'credit', txnType: 'credit', firstSeenAt: existingChild?.firstSeenAt ?? timestamp, updatedAt: timestamp, lastSeenAmount: allocation.amount,
+    }
+    nextAssigned = nextAssigned - (existingChild?.amount ?? 0) + child.amount
+    if (existingChild) childUpdates.push({ collection: 'syncedTransactions', id: childId, data: child })
+    else childWrites.push({ collection: 'syncedTransactions', id: childId, data: child })
+    reconciledBuildings.add(building.id)
+  }
+  const remaining = source.amount - nextAssigned
+  const advanceAmount = splitAdvanceAmount(source.amount, [{ amount: nextAssigned }], options.explicitAdvance ?? false)
+  const sourcePatch: Record<string, unknown> = {
+    splitGroupId: groupId, splitRole: 'source' as const, splitTotalAssigned: nextAssigned, splitRemainingAmount: remaining,
+    splitAdvanceAmount: advanceAmount,
+    assignmentStatus: remaining <= advanceAmount ? 'assigned' as const : source.source === 'financeImport' || source.assignmentStatus === 'needsReview' ? 'needsReview' as const : 'unassigned' as const,
+    buildingId: null, moldId: null,
+  }
+  if (options.replaceExisting && source.source !== 'financeImport' && !options.explicitAdvance) sourcePatch.splitAdvanceAmount = 0
+  if (childWrites.length + childUpdates.length + childDeletes.length + 1 > 500) throw new Error('A single payment cannot be split across more than 499 floors.')
+  await writeDomainBatch(childWrites, [{ collection: 'syncedTransactions', id: source.id, data: sourcePatch }, ...childUpdates], childDeletes)
+  for (const id of reconciledBuildings) await reconcileBuilding(id)
+  return { remaining, groupId }
+}
+
+export async function updateOwnerPaymentSplitSource(sourceId: string, input: { amount: number; date: string; description?: string }): Promise<void> {
+  const source = await read<SyncedTransaction>('syncedTransactions', sourceId)
+  if (!source || source.source !== 'manualCash' || source.splitRole !== 'source' || source.subCategory !== 'OwnerReceipt') throw new Error('Manual owner payment source is not available for editing.')
+  if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error('Enter an amount greater than zero.')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date) || new Date(`${input.date}T00:00:00.000Z`).toISOString().slice(0, 10) !== input.date) throw new Error('Enter a valid payment date.')
+  const children = (await getFinanceTransactions()).filter((row) => row.splitGroupId === source.splitGroupId && row.splitRole === 'child')
+  const assigned = splitAssignedTotal(children.map((child) => ({ amount: child.amount })))
+  if (assigned > input.amount) throw new Error('The payment total cannot be lower than its existing floor allocations.')
+  await update('syncedTransactions', sourceId, {
+    amount: input.amount,
+    lastSeenAmount: input.amount,
+    date: input.date,
+    description: input.description?.trim() || undefined,
+    splitRemainingAmount: input.amount - assigned,
+    splitAdvanceAmount: Math.min(source.splitAdvanceAmount ?? 0, input.amount - assigned),
+  })
+}
+
+export async function deleteOwnerPaymentSplitGroup(groupId: string): Promise<void> {
+  const transactions = await getFinanceTransactions()
+  const source = transactions.find((row) => row.splitGroupId === groupId && row.splitRole === 'source')
+  const children = transactions.filter((row) => row.splitGroupId === groupId && row.splitRole === 'child')
+  if (!source && !children.length) return
+  if (source?.mergedBankTxnId || source?.originatedInApp || children.some((child) => child.mergedBankTxnId || child.originatedInApp)) throw new Error('Resolve linked payments before deleting this split group.')
+  if (children.length > 499) throw new Error('This split group is too large to delete atomically.')
+  const affectedBuildings = new Set(children.map((child) => child.buildingId).filter((value): value is string => !!value))
+  const deletes = children.map((child) => ({ collection: 'syncedTransactions' as const, id: child.id }))
+  const updates = source ? [{ collection: 'syncedTransactions' as const, id: source.id, data: {
+    splitGroupId: undefined, splitRole: undefined, splitTotalAssigned: undefined, splitRemainingAmount: undefined, splitAdvanceAmount: undefined,
+    assignmentStatus: source.source === 'financeImport' ? 'unassigned' as const : 'unassigned' as const,
+    buildingId: null, moldId: null, locallyDeleted: source.source === 'financeImport' ? source.locallyDeleted : undefined,
+  } }] : []
+  if (deletes.length || updates.length) await writeDomainBatch([], updates, deletes)
+  for (const buildingId of affectedBuildings) await reconcileBuilding(buildingId)
+}
+
+export async function deleteFinanceTransactions(ids: string[]): Promise<void> {
+  const uniqueIds = [...new Set(ids)]
+  const selected = await Promise.all(uniqueIds.map((id) => read<SyncedTransaction>('syncedTransactions', id)))
+  const groups = new Set(selected.flatMap((txn) => txn?.splitGroupId ? [txn.splitGroupId] : []))
+  const groupedIds = new Set(selected.flatMap((txn) => txn?.splitGroupId ? [txn.id] : []))
+  for (const groupId of groups) await deleteOwnerPaymentSplitGroup(groupId)
+  for (const txn of selected) {
+    if (!txn || groupedIds.has(txn.id)) continue
+    await deleteFinanceTransaction(txn.id)
+  }
 }
 export async function createInAppPayment(input: Omit<SyncedTransaction, 'id' | 'accountId' | 'createdAt' | 'createdBy' | 'updatedAt' | 'deletedAt' | 'deletedBy' | 'firstSeenAt' | 'lastSeenAmount'>): Promise<string> {
   const id = uuid(), timestamp = Date.now()

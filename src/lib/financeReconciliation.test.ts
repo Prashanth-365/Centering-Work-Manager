@@ -77,4 +77,11 @@ describe('finance reconciliation entity resolution', () => {
     expect(result.updates).toHaveLength(0)
     expect(result.retiredIds).toHaveLength(0)
   })
+
+  it('does not reconcile split sources as floor-assigned payments', () => {
+    const source = { ...imported, subCategory: 'OwnerReceipt', direction: 'credit' as const, splitGroupId: 'split-1', splitRole: 'source' as const, assignmentStatus: 'assigned' as const }
+    const result = reconcileImportedRows([source], [inAppPayment()], context)
+    expect(result.updates).toHaveLength(0)
+    expect(result.retiredIds).toHaveLength(0)
+  })
 })

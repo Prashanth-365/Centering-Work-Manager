@@ -284,6 +284,16 @@ export interface SyncedTransaction extends Partial<AuditFields> {
   subCategory: SubCategory | string // our mapped type
   typeName?: string // the raw source sub-category name (pre-mapping)
   importFingerprint?: string // secondary identity signal for dedupe / assignment carry-over
+  /** Shared ID for one owner payment assigned to one or more floor children. */
+  splitGroupId?: string
+  /** Source transaction retained as the original import/manual payment. */
+  splitSourceId?: string
+  /** Source is review-only; child records are floor-level receipts. */
+  splitRole?: 'source' | 'child'
+  splitTotalAssigned?: number
+  splitRemainingAmount?: number
+  /** Remainder explicitly accepted as an advance, separate from floor receipts. */
+  splitAdvanceAmount?: number
   description?: string
   descriptionOverride?: string
   /** Tags from the finance app export (array of strings, any order).
