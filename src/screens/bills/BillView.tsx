@@ -23,6 +23,7 @@ import {
 import { byId, buildingName } from '@/lib/select'
 import { formatDate, todayISO } from '@/lib/dates'
 import { money } from '@/lib/format'
+import { MoneyText } from '@/components/MoneyText'
 import { isNative } from '@/lib/native'
 import { toast } from '@/lib/toast'
 import type { BillPdfSheet } from '@/lib/billPdf'
@@ -476,14 +477,14 @@ function FloorSheet({
           ))}
         <div className="mt-1.5 flex items-baseline justify-between gap-3 border-t-4 border-double border-foreground px-1.5 pt-2.5 text-lg font-extrabold text-primary">
           <span>TOTAL</span>
-          <span className="tabular whitespace-nowrap">{money(t.total, true)}</span>
+          <MoneyText value={t.total} decimals className="whitespace-nowrap" />
         </div>
         {t.advance > 0 && (
           <>
-            <Row label="Less: advance received" value={`− ${money(t.advance, true)}`} className="text-destructive" />
+            <Row label="Less: advance received" value={<MoneyText value={-t.advance} decimals />} />
             <div className="flex items-baseline justify-between gap-3 px-1.5 py-1 text-base font-bold text-success">
               <span>BALANCE DUE</span>
-              <span className="tabular whitespace-nowrap">{money(t.balance, true)}</span>
+              <MoneyText value={t.balance} decimals className="whitespace-nowrap" />
             </div>
           </>
         )}

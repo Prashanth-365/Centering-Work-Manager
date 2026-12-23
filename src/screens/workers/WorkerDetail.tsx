@@ -5,6 +5,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { Thumb } from '@/components/Thumb'
 import { Stat } from '@/components/Stat'
 import { MoneyText } from '@/components/MoneyText'
+import { paymentCategoryLabel } from '@/lib/constants'
 import { EmptyState } from '@/components/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -109,8 +110,8 @@ export function WorkerDetail() {
         </div>
 
         <div className="grid grid-cols-3 gap-2.5">
-          <Stat label="Owed" value={money(bal.owed)} sub="Wage + food" />
-          <Stat label="Paid" value={money(bal.paid)} tone="success" />
+          <Stat label="Owed" amount={bal.owed} sub="Wage + food" />
+          <Stat label="Paid" amount={bal.paid} />
           <Stat
             label="Balance"
             value={<MoneyText value={bal.balance} balance />}
@@ -157,7 +158,7 @@ export function WorkerDetail() {
                         <div className="text-right">
                           <p className="tabular text-sm font-semibold">{days(a.dayFraction)} day</p>
                           <p className="tabular text-xs text-muted-foreground">
-                            {money(a.dayFraction * wageOnDate(worker, a.date))}
+                            <MoneyText value={a.dayFraction * wageOnDate(worker, a.date)} />
                           </p>
                         </div>
                       </Link>
@@ -167,7 +168,7 @@ export function WorkerDetail() {
                             <UtensilsCrossed className="size-3.5" />
                             Food — {formatDate(a.date)}
                           </span>
-                          <span className="tabular text-xs font-medium text-muted-foreground">{money(food)}</span>
+                          <MoneyText value={food} className="text-xs font-medium" />
                         </div>
                       )}
                     </React.Fragment>
@@ -187,10 +188,10 @@ export function WorkerDetail() {
                   return (
                     <div key={t.id} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5"><p className="truncate text-sm font-medium">{t.subCategory}</p>{t.settlementMode && <Badge variant="outline">{t.settlementMode}</Badge>}{t.status === 'provisional' && <Badge variant="warning">pending</Badge>}</div>
+                        <div className="flex flex-wrap items-center gap-1.5"><p className="truncate text-sm font-medium">{paymentCategoryLabel(t.subCategory)}</p>{t.settlementMode && <Badge variant="outline">{t.settlementMode}</Badge>}{t.status === 'provisional' && <Badge variant="warning">pending</Badge>}</div>
                         <p className="text-xs text-muted-foreground">{formatDate(t.date)}{!affectsBalance && ' · provision'}{t.payeeName ? ` · ${t.payeeName}` : ''}</p>
                       </div>
-                      <span className="tabular text-sm font-semibold">{money(t.amount)}</span>
+                      <MoneyText value={t.amount} className="text-sm" />
                     </div>
                   )
                 })}

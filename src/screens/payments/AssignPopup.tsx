@@ -12,10 +12,10 @@ import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Field } from '@/components/Field'
 import { assignTransaction, createOtherExpenseType, deleteFinanceTransaction, quickCreateWorker, setFinanceSubcategoryValue, setTransactionAlias } from '@/lib/repo'
-import { SUBCATEGORY_FIELDS } from '@/lib/constants'
+import { SUBCATEGORY_FIELDS, paymentCategoryLabel } from '@/lib/constants'
 import { byId, buildingName } from '@/lib/select'
 import { formatDate } from '@/lib/dates'
-import { money } from '@/lib/format'
+import { money, moneyTone } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { Building, Mold, OtherExpenseType, Owner, SyncedTransaction, Worker } from '@/lib/types'
 import { canAutoAssign, suggestFinanceAssignment } from '@/lib/financeMatching'
@@ -249,7 +249,7 @@ export function AssignPopup({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1">
                 <Badge variant={isCredit ? 'success' : 'secondary'} className="text-xs">
-                  {txn.subCategory}
+                  {paymentCategoryLabel(txn.subCategory)}
                 </Badge>
                 {needsReview && (
                   <Badge variant="warning" className="text-xs">
@@ -279,7 +279,7 @@ export function AssignPopup({
             <div
               className={cn(
                 'flex shrink-0 items-center gap-1 font-bold',
-                isCredit ? 'text-green-600 dark:text-green-400' : 'text-foreground',
+                moneyTone(txn.amount),
               )}
             >
               {isCredit ? (

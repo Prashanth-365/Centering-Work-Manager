@@ -8,7 +8,7 @@ import {
 } from '@/components/ui/select'
 import { useCategoryMap } from '@/lib/hooks'
 import { setCategoryMap, setFinanceCategoryMap } from '@/lib/repo'
-import { SUBCATEGORIES } from '@/lib/constants'
+import { SUBCATEGORIES, paymentCategoryLabel } from '@/lib/constants'
 import type { SubCategory } from '@/lib/types'
 
 /**
@@ -39,7 +39,7 @@ export function CategoryMapping() {
             <SelectContent>
               {SUBCATEGORIES.map((s) => (
                 <SelectItem key={s} value={s}>
-                  {s}
+                  {paymentCategoryLabel(s)}
                 </SelectItem>
               ))}
             </SelectContent>

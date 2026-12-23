@@ -1,7 +1,9 @@
 import * as React from 'react'
+import { FirebaseError } from 'firebase/app'
 import { Link, useNavigate } from 'react-router-dom'
 import { CheckCircle2, FileUp, Lock, ShieldCheck, TriangleAlert } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
+import { useAccount } from '@/components/AuthGate'
 import { Field } from '@/components/Field'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -10,6 +12,8 @@ import { cn } from '@/lib/utils'
 import { useSettings } from '@/lib/hooks'
 
 export function SyncScreen() {
+  const account = useAccount()
+  const canSync = account.member.active && account.member.role === 'admin'
   const settings = useSettings()
   const [file, setFile] = React.useState<File>()
   const [pass, setPass] = React.useState('')
@@ -19,25 +23,23 @@ export function SyncScreen() {
   const inputRef = React.useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
 
-  async function syncText(text: string) {
+  async function run() {
+    if (!file || !canSync || busy) return
     setBusy(true)
     setError('')
     setResult(undefined)
     try {
-      setResult(await decryptAndSync(text, pass))
+      const text = await file.text().catch(() => { throw new Error('Could not read the selected backup file. Choose it again and retry.') })
+      setResult(await decryptAndSync(text, pass, account))
     } catch (e) {
-      setError((e as Error).message)
+      setError(e instanceof FirebaseError && e.code === 'permission-denied'
+        ? 'Sync was denied for this account. Confirm you have active administrator access and that the account service is enabled.'
+        : e instanceof FirebaseError && e.code === 'unauthenticated'
+          ? 'Your sign-in expired. Sign in again before syncing.'
+          : e instanceof Error ? e.message : 'Sync failed. Try again.')
     } finally {
       setBusy(false)
     }
-  }
-
-  async function run() {
-    if (!file) {
-      setError('Choose the transaction app backup file first.')
-      return
-    }
-    await syncText(await file.text())
   }
 
   return (
@@ -105,8 +107,8 @@ export function SyncScreen() {
           </div>
         )}
 
-        <Button onClick={run} size="lg" className="w-full" disabled={busy}>
-          {busy ? 'Decrypting…' : 'Sync now'}
+        <Button onClick={run} size="lg" className="w-full" disabled={busy || !canSync || !file}>
+          {busy ? 'Syncing…' : 'Sync now'}
         </Button>
 
         {result && (

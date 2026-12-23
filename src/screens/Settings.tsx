@@ -36,6 +36,7 @@ import {
 import { downloadStamp, saveToDownloads } from '@/lib/files'
 import { applyTheme, type Theme } from '@/lib/theme'
 import { toast } from '@/lib/toast'
+import { paymentCategoryLabel } from '@/lib/constants'
 import { CategoryMapping } from '@/screens/settings/CategoryMapping'
 import { UsersAccess } from '@/screens/settings/UsersAccess'
 import { AttendanceSubmissions } from '@/screens/settings/AttendanceSubmissions'
@@ -264,7 +265,7 @@ export function Settings() {
         <Section icon={Tags} title="Finance name matches" hint="Confirmed source subcategories and saved owner/worker aliases">
           {financeValues.length === 0 && transactionAliases.length === 0 ? <p className="text-sm text-muted-foreground">Confirmed names and aliases will appear here after reviewing imported transactions.</p> : <div className="space-y-2">
             {financeValues.map((value) => <div key={value.id} className="flex items-center gap-2 text-sm"><span className="flex-1 truncate">{value.constructionCategory} · {value.value}</span><Button variant="ghost" size="icon" onClick={() => void removeFinanceSubcategoryValue(value.id)} aria-label="Remove confirmed value"><X /></Button></div>)}
-            {transactionAliases.map((alias) => <div key={alias.id} className="flex items-center gap-2 text-sm"><span className="flex-1 truncate">{alias.financeCategory} · {alias.financeSubcategory} → {alias.targetType}</span><Button variant="ghost" size="icon" onClick={() => void removeTransactionAlias(alias.id)} aria-label="Remove alias"><X /></Button></div>)}
+            {transactionAliases.map((alias) => <div key={alias.id} className="flex items-center gap-2 text-sm"><span className="flex-1 truncate">{alias.financeCategory} · {alias.financeSubcategory} → {paymentCategoryLabel(alias.targetType)}</span><Button variant="ghost" size="icon" onClick={() => void removeTransactionAlias(alias.id)} aria-label="Remove alias"><X /></Button></div>)}
           </div>}
         </Section>
 

@@ -10,6 +10,7 @@ import { useAllMolds, useBuildings, useOwners, useTransactions } from '@/lib/hoo
 import { groupBy } from '@/lib/select'
 import { buildingReceivable } from '@/lib/compute/profit'
 import { money, pluralize } from '@/lib/format'
+import { MoneyText } from '@/components/MoneyText'
 
 export function OwnersList() {
   const owners = useOwners()
@@ -84,7 +85,7 @@ export function OwnersList() {
                     </div>
                     {outstanding > 0 && (
                       <div className="text-right">
-                        <p className="tabular text-sm font-semibold text-warning-foreground">{money(outstanding)}</p>
+                        <MoneyText value={outstanding} className="text-sm" />
                         <p className="text-[11px] text-muted-foreground">due</p>
                       </div>
                     )}

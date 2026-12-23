@@ -190,7 +190,6 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   const signedIn = authResolved && nativeAuthResolved && !!user
   const resolvedState = !authResolved || !nativeAuthResolved || (signedIn && !accountResolved)
   const shouldShowSplash = resolvedState || (!!user && accountResolved && !!account && !splashHidden)
-  const authStateKnown = authResolved && nativeAuthResolved && (!user || accountResolved)
   const splashMessage = !authResolved || !nativeAuthResolved
     ? 'Checking sign-in…'
     : user && !accountResolved
@@ -200,13 +199,13 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         : 'Checking sign-in…'
 
   React.useEffect(() => {
-    if (!nativePlatform || !authStateKnown) return
+    if (!nativePlatform) return
     let secondFrame = 0
     const firstFrame = window.requestAnimationFrame(() => {
       secondFrame = window.requestAnimationFrame(() => { void SplashScreen.hide().catch(() => undefined) })
     })
     return () => { window.cancelAnimationFrame(firstFrame); window.cancelAnimationFrame(secondFrame) }
-  }, [nativePlatform, authStateKnown])
+  }, [nativePlatform])
 
   React.useEffect(() => {
     if (!account || splashHidden) return

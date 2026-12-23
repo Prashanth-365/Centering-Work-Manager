@@ -16,6 +16,12 @@ export const BUILDING_STATUSES: BuildingStatus[] = [
   'Cleared',
 ]
 
+export function paymentCategoryLabel(category: string): string {
+  if (category === 'Wage') return 'Worker payment'
+  if (category === 'OwnerReceipt') return 'Owner payment'
+  return category
+}
+
 export const MOLD_WORK_STATUSES: MoldWorkStatus[] = [
   'Not Started',
   'In Progress',
@@ -112,6 +118,7 @@ export const DEFAULT_CATEGORY_MATCHES: Record<string, SubCategory> = {
   ownerreceipt: 'OwnerReceipt',
   receipt: 'OwnerReceipt',
   ownerpayment: 'OwnerReceipt',
+  workerpayment: 'Wage',
   wage: 'Wage',
   salary: 'Wage',
   advance: 'Advance',

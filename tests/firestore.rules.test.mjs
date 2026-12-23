@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { after, before, describe, it } from 'node:test'
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing'
-import { collection, doc, getDoc, getDocs, serverTimestamp, setDoc } from 'firebase/firestore'
+import { collection, doc, getDoc, getDocs, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore'
 
 const projectId = 'cwm-rules-test'
 let testEnv
@@ -50,6 +50,31 @@ after(async () => {
 })
 
 describe('Firestore tenant and role boundaries', () => {
+  it('allows audited admin import batches and rejects non-admin, cross-account, and tombstone overwrites', async () => {
+    function importBatch(uid, accountId) {
+      const db = testEnv.authenticatedContext(uid).firestore()
+      const batch = writeBatch(db)
+      for (const id of ['import-first', 'import-second']) {
+        batch.set(doc(db, `accounts/${accountId}/syncedTransactions/${id}`), {
+          accountId, createdBy: uid, updatedBy: uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+          deletedAt: null, deletedBy: null, amount: 100,
+        })
+      }
+      return batch.commit()
+    }
+    await assertSucceeds(importBatch('admin-a', 'acct-a'))
+    const db = testEnv.authenticatedContext('admin-a').firestore()
+    for (const name of ['settings', 'categoryMap', 'transactionAliases', 'buildings', 'owners', 'workers', 'molds', 'attendance', 'syncedTransactions']) {
+      await assertSucceeds(getDocs(collection(db, `accounts/acct-a/${name}`)))
+    }
+    const ref = doc(db, 'accounts/acct-a/syncedTransactions/import-first')
+    await assertSucceeds(updateDoc(ref, { amount: 200, updatedBy: 'admin-a', updatedAt: serverTimestamp() }))
+    await assertSucceeds(updateDoc(ref, { deletedAt: serverTimestamp(), deletedBy: 'admin-a', updatedBy: 'admin-a', updatedAt: serverTimestamp() }))
+    await assertFails(importBatch('admin-a', 'acct-a'))
+    await assertFails(importBatch('worker-a', 'acct-a'))
+    await assertFails(importBatch('admin-a', 'acct-b'))
+  })
+
   it('allows an active admin to read only its account and records', async () => {
     const db = testEnv.authenticatedContext('admin-a').firestore()
     await assertSucceeds(getDoc(doc(db, 'accounts/acct-a')))

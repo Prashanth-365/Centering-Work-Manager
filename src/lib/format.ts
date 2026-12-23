@@ -4,6 +4,12 @@ const inr = new Intl.NumberFormat('en-IN', {
   maximumFractionDigits: 0,
 })
 
+export function moneyTone(value: number | null | undefined): string {
+  return value == null || !Number.isFinite(value) || value === 0
+    ? 'text-foreground'
+    : value > 0 ? 'text-success' : 'text-destructive'
+}
+
 const inrDec = new Intl.NumberFormat('en-IN', {
   style: 'currency',
   currency: 'INR',
@@ -17,9 +23,9 @@ export function money(n: number | undefined | null, withDecimals = false): strin
 }
 
 /** Signed money for balances: +₹500 / −₹500. */
-export function moneySigned(n: number): string {
+export function moneySigned(n: number, withDecimals = false): string {
   const sign = n > 0 ? '+' : n < 0 ? '−' : ''
-  return `${sign}${money(Math.abs(n))}`
+  return `${sign}${money(Math.abs(n), withDecimals)}`
 }
 
 /** Compact for big figures: ₹1.2L, ₹3.4Cr. */

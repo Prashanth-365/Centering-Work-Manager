@@ -117,11 +117,11 @@ export function BuildingDetail() {
         {/* Money */}
         <div className="grid grid-cols-2 gap-2.5">
           <Stat label="Running margin" value={<MoneyText value={c.margin} />} sub="Received − labour" />
-          <Stat label="Receivable" value={money(c.receivable)} tone={c.receivable > 0 ? 'warning' : 'default'} sub="Billed, unpaid" />
+          <Stat label="Receivable" amount={c.receivable} sub="Billed, unpaid" />
           <Link to={`/payments?tab=completed&category=OwnerReceipt&building=${building.id}`} aria-label="View received owner payments">
-            <Stat label="Received" value={money(c.revenue)} tone="success" className="h-full" />
+            <Stat label="Received" amount={c.revenue} className="h-full" />
           </Link>
-          <Stat label="Labour to date" value={money(c.labour)} sub="From attendance" />
+          <Stat label="Labour to date" amount={c.labour} sub="From attendance" />
         </div>
 
         {/* Quick actions */}
@@ -188,9 +188,9 @@ export function BuildingDetail() {
                       {(m.billAmount != null || received > 0) && (
                         <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
                           <span>
-                            Bill {money(m.billAmount ?? 0)} · Recd {money(received)}
+                            Bill <MoneyText value={m.billAmount ?? 0} /> · Recd <MoneyText value={received} />
                           </span>
-                          {outstanding > 0 && <span className="font-medium text-destructive">Due {money(outstanding)}</span>}
+                          {outstanding > 0 && <span className="font-medium">Due <MoneyText value={outstanding} /></span>}
                         </div>
                       )}
                     </Link>

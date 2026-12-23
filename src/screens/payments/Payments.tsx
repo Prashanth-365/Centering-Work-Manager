@@ -28,13 +28,15 @@ import { canAutoAssign, suggestFinanceAssignment } from '@/lib/financeMatching'
 import { toast } from '@/lib/toast'
 import { byId, buildingName } from '@/lib/select'
 import { formatDate } from '@/lib/dates'
-import { money } from '@/lib/format'
+import { money, moneyTone } from '@/lib/format'
 import { assignedSettledTransactions } from '@/lib/settlement'
 import type { OtherExpenseType, SubCategory, SyncedTransaction } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { PaymentTransactionDialog } from '@/components/PaymentTransactionDialog'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { MoneyText } from '@/components/MoneyText'
+import { paymentCategoryLabel } from '@/lib/constants'
 
 /** Compact row in the review queue list. */
 function ReviewRow({
@@ -74,7 +76,7 @@ function ReviewRow({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1">
             <Badge variant={isCredit ? 'success' : 'secondary'} className="text-xs">
-              {txn.subCategory}
+              {paymentCategoryLabel(txn.subCategory)}
             </Badge>
             {needsReview && (
               <Badge variant="warning" className="text-xs">
@@ -99,7 +101,7 @@ function ReviewRow({
         <span
           className={cn(
             'shrink-0 font-bold tabular-nums',
-            isCredit ? 'text-green-600 dark:text-green-400' : 'text-foreground',
+            moneyTone(txn.amount),
           )}
         >
           {money(txn.amount)}
@@ -243,8 +245,8 @@ export function Payments() {
   }, [params])
 
   const categoryOptions = [
-    { value: 'OwnerReceipt', label: 'Owner receipt' },
-    { value: 'Wage', label: 'Wage' }, { value: 'Advance', label: 'Advance' },
+    { value: 'OwnerReceipt', label: paymentCategoryLabel('OwnerReceipt') },
+    { value: 'Wage', label: paymentCategoryLabel('Wage') }, { value: 'Advance', label: 'Advance' },
     { value: 'Food', label: 'Food' }, { value: 'Transport', label: 'Transport' },
     { value: 'Rent', label: 'Rent' }, { value: 'Material', label: 'Material' },
     { value: 'OtherExpense', label: 'Other' },
@@ -354,8 +356,8 @@ export function Payments() {
               />
             ) : (
               <>
-                {pendingPayments.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Awaiting confirmation ({pendingPayments.length})</h3>{pendingPayments.map((txn) => <div key={txn.id} className="flex items-center justify-between gap-2 rounded-lg border p-3"><div><p className="text-sm font-medium">{txn.subCategory} · {txn.payeeName ?? txn.workerId ?? 'Payment'}</p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · {money(txn.amount)} · awaiting confirmation</p></div><Button size="sm" onClick={() => void updateSettlementStatus(txn.id, 'confirmed').then(() => { refreshAssigned(); toast.success('Payment confirmed.') }).catch((error) => toast.error(error instanceof Error ? error.message : 'Could not confirm payment.'))}>Confirm</Button></div>)}</section>}
-                {duplicatePayments.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Duplicates / ambiguous imports ({duplicatePayments.length})</h3>{duplicatePayments.map((txn) => <button key={txn.id} type="button" className="w-full rounded-lg border p-3 text-left" onClick={() => setSelectedDuplicate(txn)}><p className="text-sm font-medium">{txn.subCategory} · {money(txn.amount)}</p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · {txn.reconciliationCandidateIds?.length ? 'Choose the matching payment' : 'Possible duplicate — resolve manually'}</p></button>)}</section>}
+                {pendingPayments.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Awaiting confirmation ({pendingPayments.length})</h3>{pendingPayments.map((txn) => <div key={txn.id} className="flex items-center justify-between gap-2 rounded-lg border p-3"><div><p className="text-sm font-medium">{paymentCategoryLabel(txn.subCategory)} · {txn.payeeName ?? txn.workerId ?? 'Payment'}</p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · <MoneyText value={txn.amount} /> · awaiting confirmation</p></div><Button size="sm" onClick={() => void updateSettlementStatus(txn.id, 'confirmed').then(() => { refreshAssigned(); toast.success('Payment confirmed.') }).catch((error) => toast.error(error instanceof Error ? error.message : 'Could not confirm payment.'))}>Confirm</Button></div>)}</section>}
+                {duplicatePayments.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Duplicates / ambiguous imports ({duplicatePayments.length})</h3>{duplicatePayments.map((txn) => <button key={txn.id} type="button" className="w-full rounded-lg border p-3 text-left" onClick={() => setSelectedDuplicate(txn)}><p className="text-sm font-medium">{paymentCategoryLabel(txn.subCategory)} · <MoneyText value={txn.amount} /></p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · {txn.reconciliationCandidateIds?.length ? 'Choose the matching payment' : 'Possible duplicate — resolve manually'}</p></button>)}</section>}
                 {sortedQueue.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Imported transactions to assign ({sortedQueue.length})</h3>{sortedQueue.map((t, i) => (
                   <ReviewRow
                     key={t.id}
@@ -438,7 +440,7 @@ export function Payments() {
                 {/* Result count + total */}
                 <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
                   <span>{filteredAssigned.length} of {assigned.length}</span>
-                  <span className="tabular font-medium text-foreground">{money(total)}</span>
+                  <span className={cn('tabular font-medium', moneyTone(total))}>{money(total)}</span>
                 </div>
 
                 {filteredAssigned.length === 0 ? (
@@ -449,7 +451,7 @@ export function Payments() {
                       <div key={t.id} className="flex items-center gap-2 px-3.5 py-2.5">
                         <div className="min-w-0 flex-1">
                           <button type="button" className="flex flex-wrap items-center gap-1.5 text-left" onClick={() => setDetailAssigned(t)}>
-                            <Badge variant={t.direction === 'credit' ? 'success' : 'muted'}>{t.subCategory}</Badge>
+                            <Badge variant={t.direction === 'credit' ? 'success' : 'muted'}>{paymentCategoryLabel(t.subCategory)}</Badge>
                             {t.settlementMode && <Badge variant="outline">{t.settlementMode}</Badge>}
                             {t.status === 'duplicate' && <Badge variant="warning">duplicate</Badge>}
                             {t.source && t.source !== 'financeImport' && t.status !== 'duplicate' && <Badge variant={t.status === 'provisional' ? 'warning' : 'secondary'}>{t.status ?? 'confirmed'}</Badge>}
@@ -457,7 +459,7 @@ export function Payments() {
                           </button>
                           <p className="text-xs text-muted-foreground">{formatDate(t.date)}{t.description ? ` · ${t.description}` : ''}</p>
                         </div>
-                        <span className="tabular text-sm font-semibold">{money(t.amount)}</span>
+                        <span className={cn('tabular text-sm font-semibold', moneyTone(t.amount))}>{money(t.amount)}</span>
                         <button
                           type="button"
                           onClick={() => openAssignedEdit(t)}
@@ -495,7 +497,7 @@ export function Payments() {
           <DialogContent>
             <DialogHeader><DialogTitle>Edit payment</DialogTitle></DialogHeader>
             <div className="space-y-3">
-              <p className="text-sm text-muted-foreground">{editingAssigned?.subCategory} · {editingAssigned ? targetLabel(editingAssigned) : ''}</p>
+              <p className="text-sm text-muted-foreground">{editingAssigned ? paymentCategoryLabel(editingAssigned.subCategory) : ''} · {editingAssigned ? targetLabel(editingAssigned) : ''}</p>
               <label className="block text-sm">Date<Input type="date" value={editDate} onChange={(event) => setEditDate(event.target.value)} className="mt-1" /></label>
               <label className="block text-sm">Amount<Input type="number" min="0.01" step="0.01" value={editAmount} onChange={(event) => setEditAmount(event.target.value)} className="mt-1" /></label>
               <label className="block text-sm">Description<Input value={editDescription} onChange={(event) => setEditDescription(event.target.value)} className="mt-1" /></label>
@@ -513,7 +515,7 @@ export function Payments() {
           description="The payment will be removed from financial totals and the building receivable will be recalculated."
           onConfirm={() => { void deleteAssignedPayment() }}
         />
-        {selectedDuplicate && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"><div className="w-full max-w-md space-y-3 rounded-xl bg-card p-4"><h2 className="font-semibold">Resolve possible duplicate</h2><p className="text-sm text-muted-foreground">{selectedDuplicate.subCategory} · {money(selectedDuplicate.amount)} · {formatDate(selectedDuplicate.date)}</p>{(selectedDuplicate.reconciliationCandidateIds ?? []).map((id) => { const candidate = allTransactions.find((row) => row.id === id); if (!candidate) return null; return <Button key={id} disabled={duplicateBusy} className="w-full" variant="outline" onClick={() => void resolveDuplicate(() => candidate.status === 'confirmed' ? markFinanceDuplicateResolved(selectedDuplicate.id, id, 'duplicate') : resolveAmbiguousFinanceDuplicate(selectedDuplicate.id, id), candidate.status === 'confirmed' ? 'Confirmed as a duplicate.' : 'Provisional payment merged.')}>{candidate.status === 'confirmed' ? 'Confirm duplicate of' : 'Match provisional payment'} {candidate.payeeName ?? candidate.workerId ?? candidate.id} · {money(candidate.amount)}</Button> })}{selectedDuplicate.originatedInApp && <Button disabled={duplicateBusy} className="w-full" variant="outline" onClick={() => void resolveDuplicate(() => markFinanceDuplicateResolved(selectedDuplicate.id, selectedDuplicate.originatedInApp!, 'duplicate'), 'Confirmed as a duplicate.')}>Confirm as duplicate of {allTransactions.find((row) => row.id === selectedDuplicate.originatedInApp)?.payeeName ?? 'in-app payment'}</Button>}<Button disabled={duplicateBusy} className="w-full" variant="secondary" onClick={() => void resolveDuplicate(() => markFinanceDuplicateResolved(selectedDuplicate.id, selectedDuplicate.originatedInApp ?? '', 'separate'), 'Marked as separate; it is now in the review queue.')}>Mark as separate payment</Button><Button className="w-full" variant="ghost" onClick={() => setSelectedDuplicate(null)}>Close</Button></div></div>}
+        {selectedDuplicate && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"><div className="w-full max-w-md space-y-3 rounded-xl bg-card p-4"><h2 className="font-semibold">Resolve possible duplicate</h2><p className="text-sm text-muted-foreground">{paymentCategoryLabel(selectedDuplicate.subCategory)} · {money(selectedDuplicate.amount)} · {formatDate(selectedDuplicate.date)}</p>{(selectedDuplicate.reconciliationCandidateIds ?? []).map((id) => { const candidate = allTransactions.find((row) => row.id === id); if (!candidate) return null; return <Button key={id} disabled={duplicateBusy} className="w-full" variant="outline" onClick={() => void resolveDuplicate(() => candidate.status === 'confirmed' ? markFinanceDuplicateResolved(selectedDuplicate.id, id, 'duplicate') : resolveAmbiguousFinanceDuplicate(selectedDuplicate.id, id), candidate.status === 'confirmed' ? 'Confirmed as a duplicate.' : 'Provisional payment merged.')}>{candidate.status === 'confirmed' ? 'Confirm duplicate of' : 'Match provisional payment'} {candidate.payeeName ?? candidate.workerId ?? candidate.id} · {money(candidate.amount)}</Button> })}{selectedDuplicate.originatedInApp && <Button disabled={duplicateBusy} className="w-full" variant="outline" onClick={() => void resolveDuplicate(() => markFinanceDuplicateResolved(selectedDuplicate.id, selectedDuplicate.originatedInApp!, 'duplicate'), 'Confirmed as a duplicate.')}>Confirm as duplicate of {allTransactions.find((row) => row.id === selectedDuplicate.originatedInApp)?.payeeName ?? 'in-app payment'}</Button>}<Button disabled={duplicateBusy} className="w-full" variant="secondary" onClick={() => void resolveDuplicate(() => markFinanceDuplicateResolved(selectedDuplicate.id, selectedDuplicate.originatedInApp ?? '', 'separate'), 'Marked as separate; it is now in the review queue.')}>Mark as separate payment</Button><Button className="w-full" variant="ghost" onClick={() => setSelectedDuplicate(null)}>Close</Button></div></div>}
       </div>
     </>
   )

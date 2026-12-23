@@ -5,11 +5,12 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Field } from '@/components/Field'
+import { MoneyText } from '@/components/MoneyText'
 import { assignTransaction, createOtherExpenseType, quickCreateWorker } from '@/lib/repo'
-import { SUBCATEGORY_FIELDS } from '@/lib/constants'
+import { SUBCATEGORY_FIELDS, paymentCategoryLabel } from '@/lib/constants'
 import { byId, buildingName } from '@/lib/select'
 import { formatDate } from '@/lib/dates'
-import { money } from '@/lib/format'
+import { money, moneyTone } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { Building, Mold, OtherExpenseType, Owner, SyncedTransaction, Worker } from '@/lib/types'
 
@@ -64,7 +65,7 @@ export function ReviewCard({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <Badge variant={isCredit ? 'success' : 'secondary'}>{txn.subCategory}</Badge>
+            <Badge variant={isCredit ? 'success' : 'secondary'}>{paymentCategoryLabel(txn.subCategory)}</Badge>
             {needsReview && (
               <Badge variant="warning">
                 <RefreshCw className="size-3" />
@@ -77,9 +78,9 @@ export function ReviewCard({
             {txn.description ? ` · ${txn.description}` : ''}
           </p>
         </div>
-        <div className={cn('flex shrink-0 items-center gap-1 font-bold', isCredit ? 'text-success' : 'text-foreground')}>
+        <div className={cn('flex shrink-0 items-center gap-1 font-bold', moneyTone(txn.amount))}>
           {isCredit ? <ArrowDownLeft className="size-4" /> : <ArrowUpRight className="size-4" />}
-          <span className="tabular">{money(txn.amount)}</span>
+          <MoneyText value={txn.amount} />
         </div>
       </div>
 

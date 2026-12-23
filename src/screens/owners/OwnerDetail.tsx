@@ -13,8 +13,8 @@ import { useAllMolds, useBuildings, useOwner, useTransactions, useCollectionStat
 import type { SyncedTransaction } from '@/lib/types'
 import { byId, buildingName, groupBy } from '@/lib/select'
 import { buildingReceivable, receiptsForBuilding } from '@/lib/compute/profit'
-import { money } from '@/lib/format'
 import { PaymentReceiptList } from '@/components/PaymentReceiptList'
+import { MoneyText } from '@/components/MoneyText'
 
 export function OwnerDetail() {
   const { id } = useParams()
@@ -78,8 +78,8 @@ export function OwnerDetail() {
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
-          <Stat label="Outstanding" value={money(totalOutstanding)} tone={totalOutstanding > 0 ? 'warning' : 'default'} />
-          <Stat label="Received" value={money(totalReceived)} tone="success" />
+          <Stat label="Outstanding" amount={totalOutstanding} />
+          <Stat label="Received" amount={totalReceived} />
         </div>
 
         {owner.notes && (
@@ -106,7 +106,7 @@ export function OwnerDetail() {
                         <StatusPill status={b.status} kind="building" />
                       </div>
                     </div>
-                    {due > 0 && <span className="tabular text-sm font-semibold text-warning-foreground">{money(due)}</span>}
+                    {due > 0 && <MoneyText value={due} className="text-sm" />}
                   </Link>
                 )
               })}

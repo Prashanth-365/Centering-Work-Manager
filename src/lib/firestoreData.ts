@@ -55,6 +55,10 @@ export async function listDomain<T>(name: DomainCollection, constraints: QueryCo
   const snap = await getDocs(accountQuery(name, constraints))
   return snap.docs.map((d) => fromSnapshot<T>(d.id, d.data()))
 }
+export async function listDeletedFinanceTransactionIds(): Promise<Set<string>> {
+  const snap = await getDocs(query(accountCollection('syncedTransactions'), where('accountId', '==', getActiveAccountId())))
+  return new Set(snap.docs.filter((row) => row.get('deletedAt') != null).map((row) => row.id))
+}
 export async function getDomain<T>(name: DomainCollection, id: string): Promise<T | undefined> {
   const snap = await getDoc(accountDocument(name, id))
   if (!snap.exists() || snap.data().accountId !== getActiveAccountId() || snap.data().deletedAt != null) return undefined

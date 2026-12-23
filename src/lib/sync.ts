@@ -18,9 +18,11 @@ import {
   normalizeCategoryName,
 } from './constants'
 import { now } from './ids'
-import { getCategoryMap, getFinanceCategoryMap, getFinanceImportTag, setCategoryMap, setFinanceCategoryMap, getFinanceTransactions, upsertFinanceTransactions, getFinanceReconciliationData, reconcileFinanceTransactions } from './repo'
+import { getCategoryMap, getDeletedFinanceTransactionIds, getFinanceCategoryMap, getFinanceImportTag, setCategoryMap, setFinanceCategoryMap, getFinanceTransactions, upsertFinanceTransactions, getFinanceReconciliationData, reconcileFinanceTransactions } from './repo'
 import type { SubCategory, SyncedTransaction, TxnDirection } from './types'
 import { reconcileImportedRows } from './financeReconciliation'
+import { getActiveAccountId, getActiveUid } from './accountContext'
+import { auth } from './firebase'
 
 const ID_KEYS = ['id', 'uuid', 'uid', 'txnId', 'transactionId']
 const DATE_KEYS = ['dateTime', 'date', 'txnDate', 'transactionDate', 'createdAt', 'time', 'timestamp']
@@ -321,12 +323,13 @@ export async function syncConstruction(raw: RawTxn[]): Promise<Omit<SyncResult, 
   let flagged = 0
   let updated = 0
   let carried = 0
-  const existingRows = await getFinanceTransactions()
+  const [existingRows, deletedIds] = await Promise.all([getFinanceTransactions(), getDeletedFinanceTransactionIds()])
   const incomingIds = new Set(raw.map((r) => r.id))
   const existingById = new Map(existingRows.map((row) => [row.id, row]))
   const writes: SyncedTransaction[] = []
   const retireFingerprints: string[] = []
   for (const r of raw) {
+    if (deletedIds.has(r.id)) continue
     const ts = now()
     const existing = existingById.get(r.id)
     if (!existing) {
@@ -440,8 +443,13 @@ async function resolvePlaintext(fileText: string, passphrase: string): Promise<s
 }
 
 /** Full flow: decrypt (or read plain) in-memory only, extract, resolve, upsert. */
-export async function decryptAndSync(fileText: string, passphrase: string): Promise<SyncResult> {
+export async function decryptAndSync(fileText: string, passphrase: string, account: { accountId: string; uid: string; member: { role: string; active: boolean } }): Promise<SyncResult> {
+  if (auth?.currentUser?.uid !== account.uid) throw new Error('Sign in again before syncing transactions.')
+  if (!account.member.active || account.member.role !== 'admin') throw new Error('Only an active account administrator can sync transactions.')
   const plaintext = await resolvePlaintext(fileText, passphrase)
+  if (auth.currentUser?.uid !== account.uid || getActiveUid() !== account.uid || getActiveAccountId() !== account.accountId) {
+    throw new Error('Your active account changed. Reopen Sync and try again.')
+  }
   const tag = await getFinanceImportTag()
   const raw = extractConstruction(plaintext, tag)
   const unmatched = await resolveTypes(raw)

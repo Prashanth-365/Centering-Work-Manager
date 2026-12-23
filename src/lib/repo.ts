@@ -5,7 +5,7 @@ import { withWage } from './compute/wage'
 import { billTotals } from './compute/bill'
 import type { Attendance, Building, CategoryMap, FinanceSubcategoryValue, Mold, OtherExpenseType, Owner, Settings, SettlementStatus, SubCategory, SyncedTransaction, TransactionAlias, Worker, FoodEntry as FoodHistEntry } from './types'
 import { DEFAULTS, DEFAULT_SHIFT_BLOCKS, normalizeCategoryName } from './constants'
-import { listDomain, listDomainPage, saveSettings, softDeleteDomain, softDeleteAttendanceWithBlocks, writeAttendanceWithBlocks, writeDomain, writeDomainBatch, getDomain, getAccountSettings } from './firestoreData'
+import { listDomain, listDeletedFinanceTransactionIds, listDomainPage, saveSettings, softDeleteDomain, softDeleteAttendanceWithBlocks, writeAttendanceWithBlocks, writeDomain, writeDomainBatch, getDomain, getAccountSettings } from './firestoreData'
 import type { DomainCollection } from './firestoreTypes'
 import { buildingDatesFromMolds, buildingStatusFromMolds, moldPaymentStatusFromAmounts, moldStatusFromDates, moldStatusWithPayment, validateMoldDates } from './lifecycle'
 
@@ -277,6 +277,7 @@ export async function unassignTransaction(id:string):Promise<void>{const txn=awa
 export async function updateSettings(patch:Partial<Settings>):Promise<void>{const current=await currentSettings();await saveSettings({...current,...patch,updatedAt:Date.now()})}
 
 export async function getFinanceTransactions():Promise<SyncedTransaction[]>{return listDomain<SyncedTransaction>('syncedTransactions')}
+export { listDeletedFinanceTransactionIds as getDeletedFinanceTransactionIds }
 export async function getFinanceReconciliationData() {
   const [transactions, buildings, owners, workers, aliases] = await Promise.all([
     listDomain<SyncedTransaction>('syncedTransactions'), listDomain<Building>('buildings'),
@@ -291,7 +292,11 @@ export async function upsertFinanceTransactions(rows: SyncedTransaction[], retir
   const creates = rows.filter((row) => !existingIds.has(row.id)).map((row) => ({ collection: 'syncedTransactions' as const, id: row.id, data: row }))
   const updates = rows.filter((row) => existingIds.has(row.id)).map((row) => ({ collection: 'syncedTransactions' as const, id: row.id, data: row }))
   const paymentUpdates = mergedPaymentIds.filter((id) => existingIds.has(id)).map((id) => ({ collection: 'syncedTransactions' as const, id, data: { mergedBankTxnId: rows.find((row) => row.originatedInApp === id)?.id } }))
-  await writeDomainBatch(creates, [...updates, ...paymentUpdates], retiredFingerprintIds.filter((id) => existingIds.has(id)).map((id) => ({ collection: 'syncedTransactions' as const, id })))
+  const allUpdates = [...updates, ...paymentUpdates]
+  const deletes = retiredFingerprintIds.filter((id) => existingIds.has(id)).map((id) => ({ collection: 'syncedTransactions' as const, id }))
+  for (let offset = 0; offset < creates.length; offset += 400) await writeDomainBatch(creates.slice(offset, offset + 400))
+  for (let offset = 0; offset < allUpdates.length; offset += 400) await writeDomainBatch([], allUpdates.slice(offset, offset + 400))
+  for (let offset = 0; offset < deletes.length; offset += 400) await writeDomainBatch([], [], deletes.slice(offset, offset + 400))
   const changedIds = new Set([...rows.map((row) => row.id), ...retiredFingerprintIds])
   const buildingIds = new Set([
     ...existingRows.filter((row) => changedIds.has(row.id) && row.subCategory === 'OwnerReceipt' && row.assignmentStatus === 'assigned').map((row) => row.buildingId),

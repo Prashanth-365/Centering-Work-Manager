@@ -2,9 +2,9 @@ import * as React from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { FormScaffold } from '@/components/FormScaffold'
 import { createFinancePayment } from '@/lib/repo'
-import { SUBCATEGORY_FIELDS } from '@/lib/constants'
+import { SUBCATEGORY_FIELDS, paymentCategoryLabel } from '@/lib/constants'
 import type { SettlementStatus, SubCategory, SyncedTransaction } from '@/lib/types'
-import { money } from '@/lib/format'
+import { MoneyText } from '@/components/MoneyText'
 import { formatDate } from '@/lib/dates'
 import { toast } from '@/lib/toast'
 
@@ -54,7 +54,7 @@ export function PaymentConfirm() {
 
   return <FormScaffold title="Confirm online payment" subtitle="Returned UPI status is only a suggestion; select the outcome you verified." onSubmit={submit} submitting={saving} submitLabel="Record outcome">
     <div className="space-y-4">
-      <div className="rounded-lg border bg-muted/40 p-3"><p className="font-medium">{category} · {money(amount)}</p><p className="text-xs text-muted-foreground">{formatDate(date)} · {params.get('payeeName') || params.get('workerId') || ''}</p>{isUpi && <p className="mt-1 text-xs text-muted-foreground">Returned status cue: {suggestion}. It is never treated as proof of payment.</p>}</div>
+      <div className="rounded-lg border bg-muted/40 p-3"><p className="font-medium">{paymentCategoryLabel(category)} · <MoneyText value={amount} /></p><p className="text-xs text-muted-foreground">{formatDate(date)} · {params.get('payeeName') || params.get('workerId') || ''}</p>{isUpi && <p className="mt-1 text-xs text-muted-foreground">Returned status cue: {suggestion}. It is never treated as proof of payment.</p>}</div>
       <div className="grid grid-cols-1 gap-2">{(['success', 'pending', 'failed'] as const).map((value) => <button key={value} type="button" aria-pressed={status === value} onClick={() => setStatus(value)} className={`rounded-lg border p-3 text-left text-sm ${status === value ? 'border-primary bg-primary/10' : 'border-border'}`}>{value === 'success' ? 'Success — counts now' : value === 'pending' ? 'Pending — awaiting import' : 'Failed — never counts'}</button>)}</div>
     </div>
   </FormScaffold>

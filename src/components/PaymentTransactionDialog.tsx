@@ -2,7 +2,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { formatDate } from '@/lib/dates'
-import { money } from '@/lib/format'
+import { MoneyText } from '@/components/MoneyText'
+import { paymentCategoryLabel } from '@/lib/constants'
 import type { SyncedTransaction } from '@/lib/types'
 
 export function PaymentTransactionDialog({
@@ -22,8 +23,8 @@ export function PaymentTransactionDialog({
         <DialogHeader><DialogTitle>Payment details</DialogTitle></DialogHeader>
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/40 p-3">
-            <div><p className="text-sm font-semibold">{transaction.subCategory}</p><p className="text-xs text-muted-foreground">{formatDate(transaction.date)}{time ? ` · ${time}` : ''}</p></div>
-            <p className="text-lg font-bold tabular-nums">{money(transaction.amount)}</p>
+            <div><p className="text-sm font-semibold">{paymentCategoryLabel(transaction.subCategory)}</p><p className="text-xs text-muted-foreground">{formatDate(transaction.date)}{time ? ` · ${time}` : ''}</p></div>
+            <MoneyText value={transaction.amount} className="text-lg font-bold" />
           </div>
           <div className="flex flex-wrap gap-1.5">
             {transaction.settlementMode && <Badge variant="outline">{transaction.settlementMode}</Badge>}

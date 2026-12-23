@@ -2,7 +2,7 @@ import * as React from 'react'
 import { EmptyState } from '@/components/EmptyState'
 import { Receipt } from 'lucide-react'
 import { PaymentTransactionDialog } from '@/components/PaymentTransactionDialog'
-import { money } from '@/lib/format'
+import { MoneyText } from '@/components/MoneyText'
 import { formatDate } from '@/lib/dates'
 import type { SyncedTransaction } from '@/lib/types'
 
@@ -24,7 +24,7 @@ export function PaymentReceiptList({ transactions, locationFor, loaded = true }:
           {receipts.map((transaction) => (
             <button key={transaction.id} type="button" className="flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left transition active:bg-accent" onClick={() => setSelected(transaction)}>
               <div className="min-w-0"><p className="truncate text-sm font-medium">{transaction.description || locationByTransaction.get(transaction.id) || 'Owner receipt'}</p><p className="text-xs text-muted-foreground">{formatDate(transaction.date)}{locationByTransaction.get(transaction.id) ? ` · ${locationByTransaction.get(transaction.id)}` : ''}</p></div>
-              <span className="shrink-0 text-sm font-semibold tabular-nums">{money(transaction.amount)}</span>
+              <MoneyText value={transaction.amount} className="shrink-0 text-sm" />
             </button>
           ))}
         </div>

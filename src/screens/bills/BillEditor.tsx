@@ -34,6 +34,7 @@ import {
 import { receiptsForMold } from '@/lib/compute/profit'
 import { byId, buildingName } from '@/lib/select'
 import { money } from '@/lib/format'
+import { MoneyText } from '@/components/MoneyText'
 import { uuid } from '@/lib/ids'
 import { toast } from '@/lib/toast'
 import type { BillSection, BillUnit, MoldBill } from '@/lib/types'
@@ -584,29 +585,29 @@ export function BillEditor() {
           </div>
           <div className="flex items-baseline justify-between gap-3">
             <span className="text-muted-foreground">Area amount</span>
-            <span className="tabular whitespace-nowrap">{money(totals.areaAmount, true)}</span>
+            <MoneyText value={totals.areaAmount} decimals className="whitespace-nowrap" />
           </div>
           {bill.extras.filter((x) => x.name || extraAmount(x) > 0).map((x, i) => (
             <div key={i} className="flex items-baseline justify-between gap-3">
               <span className="truncate text-muted-foreground">
                 {x.name || '—'} {x.qty || 0} × {money(Number(x.rate) || 0)}
               </span>
-              <span className="tabular whitespace-nowrap">{money(extraAmount(x), true)}</span>
+              <MoneyText value={extraAmount(x)} decimals className="whitespace-nowrap" />
             </div>
           ))}
           <div className="flex items-baseline justify-between gap-3 border-t-2 border-primary pt-2 text-base font-bold text-primary">
             <span>TOTAL</span>
-            <span className="tabular whitespace-nowrap">{money(totals.total, true)}</span>
+            <MoneyText value={totals.total} decimals className="whitespace-nowrap" />
           </div>
           {totals.advance > 0 && (
             <>
-              <div className="flex items-baseline justify-between gap-3 text-destructive">
+              <div className="flex items-baseline justify-between gap-3">
                 <span>Less: advance received</span>
-                <span className="tabular whitespace-nowrap">− {money(totals.advance, true)}</span>
+                <MoneyText value={-totals.advance} decimals className="whitespace-nowrap" />
               </div>
               <div className="flex items-baseline justify-between gap-3 font-bold text-success">
                 <span>BALANCE DUE</span>
-                <span className="tabular whitespace-nowrap">{money(totals.balance, true)}</span>
+                <MoneyText value={totals.balance} decimals className="whitespace-nowrap" />
               </div>
             </>
           )}
@@ -617,7 +618,7 @@ export function BillEditor() {
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-background/95 p-3 backdrop-blur safe-bottom">
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-3">
           <div className="min-w-0 text-sm">
-            <p className="truncate font-semibold">{money(totals.total)}</p>
+            <p className="truncate font-semibold"><MoneyText value={totals.total} /></p>
             <p className="truncate text-xs text-muted-foreground">{areaDisplay(totals.sqft, unit)} sqft</p>
           </div>
           <div className="flex gap-2">
