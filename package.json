@@ -19,7 +19,6 @@
     "@aparajita/capacitor-biometric-auth": "^8.0.1",
     "@capacitor-firebase/app-check": "^6.3.1",
     "@capacitor-firebase/authentication": "^6.3.1",
-    "@capacitor-mlkit/barcode-scanning": "^6.2.0",
     "@capacitor/android": "^6.2.0",
     "@capacitor/app": "^6.0.2",
     "@capacitor/browser": "^6.0.6",

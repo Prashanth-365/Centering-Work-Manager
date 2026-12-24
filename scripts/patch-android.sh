@@ -38,20 +38,8 @@ else
   echo "patch-android: WARNING AndroidManifest.xml not found, skipping permission patch." >&2
 fi
 
-# 2a. Declare camera access for ML Kit QR scanning (idempotent).
+# 2a. Make UPI handlers visible for the native payment chooser.
 if [ -f "$MANIFEST" ]; then
-  if ! grep -q 'android.permission.CAMERA' "$MANIFEST"; then
-    sed -i 's#<application#<uses-permission android:name="android.permission.CAMERA" />\n\n    <application#' "$MANIFEST"
-    echo "patch-android: added CAMERA permission."
-  else
-    echo "patch-android: CAMERA permission already present."
-  fi
-  if ! grep -q 'android.hardware.camera' "$MANIFEST"; then
-    sed -i 's#<application#<uses-feature android:name="android.hardware.camera" android:required="false" />\n\n    <application#' "$MANIFEST"
-    echo "patch-android: added optional camera feature."
-  else
-    echo "patch-android: camera feature declaration already present."
-  fi
   if ! grep -q 'android:scheme="upi"' "$MANIFEST"; then
     sed -i 's#<application#<queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="upi" />\n        </intent>\n    </queries>\n\n    <application#' "$MANIFEST"
     echo "patch-android: added UPI scheme package visibility query."

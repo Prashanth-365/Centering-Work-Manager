@@ -47,7 +47,7 @@ export function PaymentRow({
           <span className="truncate">{transaction.description || paymentCategoryLabel(transaction.subCategory)}</span>
         </span>
       </span>
-      <MoneyText value={transaction.amount} className={`shrink-0 text-sm font-bold tabular-nums ${isCredit ? 'text-success' : ''}`} />
+      <MoneyText value={isCredit ? transaction.amount : -transaction.amount} signed kind={isCredit ? 'received' : 'paid'} className="shrink-0 text-sm font-bold tabular-nums" />
     </button>
   )
 }

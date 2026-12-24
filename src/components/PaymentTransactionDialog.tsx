@@ -24,7 +24,7 @@ export function PaymentTransactionDialog({
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/40 p-3">
             <div><p className="text-sm font-semibold">{paymentCategoryLabel(transaction.subCategory)}</p><p className="text-xs text-muted-foreground">{formatDate(transaction.date)}{time ? ` · ${time}` : ''}</p></div>
-            <MoneyText value={transaction.amount} className="text-lg font-bold" />
+            <MoneyText value={transaction.direction === 'credit' ? transaction.amount : -transaction.amount} signed kind={transaction.direction === 'credit' ? 'received' : 'paid'} className="text-lg font-bold" />
           </div>
           <div className="flex flex-wrap gap-1.5">
             {transaction.settlementMode && <Badge variant="outline">{transaction.settlementMode}</Badge>}

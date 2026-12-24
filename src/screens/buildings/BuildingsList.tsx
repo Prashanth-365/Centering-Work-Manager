@@ -251,12 +251,12 @@ export function BuildingsList() {
                             </span>
                           )}
                           <span className="text-muted-foreground">
-                            Margin <MoneyText value={c.margin} className="text-xs" />
+                            Margin <MoneyText value={c.margin} kind="profit" className="text-xs" />
                           </span>
                           {c.unpaidDoneAmount > 0 && (
-                            <Badge variant="outline">unpaid <MoneyText value={c.unpaidDoneAmount} className="text-xs" /></Badge>
+                            <Badge variant="outline">unpaid <MoneyText value={c.unpaidDoneAmount} kind="outstanding" className="text-xs" /></Badge>
                           )}
-                          {c.receivable > 0 && <Badge variant="outline">due <MoneyText value={c.receivable} className="text-xs" /></Badge>}
+                          {c.receivable > 0 && <Badge variant="outline">due <MoneyText value={c.receivable} kind="outstanding" className="text-xs" /></Badge>}
                         </div>
                       </div>
                     </div>

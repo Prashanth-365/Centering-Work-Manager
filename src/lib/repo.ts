@@ -433,7 +433,7 @@ export async function getFinanceReconciliationData() {
   ])
   return { transactions, buildings, owners, workers, aliases }
 }
-export async function getAssignedFinancePage(pageSize:number,cursor?:DocumentSnapshot,constraints:import('firebase/firestore').QueryConstraint[]=[]){return listDomainPage<SyncedTransaction>('syncedTransactions',[where('assignmentStatus','==','assigned'),...constraints],pageSize,'date',cursor)}
+export async function getAssignedFinancePage(pageSize:number,cursor?:DocumentSnapshot,constraints:import('firebase/firestore').QueryConstraint[]=[]){return listDomainPage<SyncedTransaction>('syncedTransactions',[where('assignmentStatus','==','assigned'),...constraints],pageSize,'date',cursor,'createdAt')}
 export async function upsertFinanceTransactions(rows: SyncedTransaction[], retiredFingerprintIds: string[] = [], mergedPaymentIds: string[] = []): Promise<void> {
   const existingRows = await getFinanceTransactions()
   const existingIds = new Set(existingRows.map((row) => row.id))

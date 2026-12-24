@@ -95,7 +95,7 @@ export function WorkerDetail() {
               <Badge variant="muted">{worker.type}</Badge>
               {!worker.active && <Badge variant="outline">Inactive</Badge>}
             </div>
-        {pendingPayments.length > 0 && <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3"><p className="text-sm font-semibold">Awaiting confirmation ({money(pendingPayments.reduce((sum, txn) => sum + txn.amount, 0))})</p><p className="text-xs text-muted-foreground">These payments are not yet deducted from the confirmed balance. Check before making another payment.</p>{pendingPayments.map((txn) => <p key={txn.id} className="mt-1 text-xs">{money(txn.amount)} paid · {formatDate(txn.date)} · awaiting confirmation</p>)}</div>}
+        {pendingPayments.length > 0 && <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3"><p className="text-sm font-semibold">Awaiting confirmation (<MoneyText value={pendingPayments.reduce((sum, txn) => sum + txn.amount, 0)} kind="paid" />)</p><p className="text-xs text-muted-foreground">These payments are not yet deducted from the confirmed balance. Check before making another payment.</p>{pendingPayments.map((txn) => <p key={txn.id} className="mt-1 text-xs"><MoneyText value={-txn.amount} signed kind="paid" /> paid · {formatDate(txn.date)} · awaiting confirmation</p>)}</div>}
             <p className="mt-1 text-sm text-muted-foreground">
               {money(currentWage(worker))}/day · Food: {FOOD_LABEL[worker.foodMode]}
             </p>
@@ -110,11 +110,11 @@ export function WorkerDetail() {
         </div>
 
         <div className="grid grid-cols-3 gap-2.5">
-          <Stat label="Owed" amount={bal.owed} sub="Wage + food" />
-          <Stat label="Paid" amount={bal.paid} />
+          <Stat label="Owed" amount={bal.owed} kind="paid" sub="Wage + food" />
+          <Stat label="Paid" amount={bal.paid} kind="paid" />
           <Stat
             label="Balance"
-            value={<MoneyText value={bal.balance} balance />}
+            value={<MoneyText value={bal.balance} balance kind="balance" />}
             sub={bal.balance > 0.5 ? 'you owe' : bal.balance < -0.5 ? 'advance' : 'settled'}
           />
         </div>
@@ -158,7 +158,7 @@ export function WorkerDetail() {
                         <div className="text-right">
                           <p className="tabular text-sm font-semibold">{days(a.dayFraction)} day</p>
                           <p className="tabular text-xs text-muted-foreground">
-                            <MoneyText value={a.dayFraction * wageOnDate(worker, a.date)} />
+                          <MoneyText value={a.dayFraction * wageOnDate(worker, a.date)} kind="paid" />
                           </p>
                         </div>
                       </Link>
@@ -168,7 +168,7 @@ export function WorkerDetail() {
                             <UtensilsCrossed className="size-3.5" />
                             Food — {formatDate(a.date)}
                           </span>
-                          <MoneyText value={food} className="text-xs font-medium" />
+                          <MoneyText value={food} kind="paid" className="text-xs font-medium" />
                         </div>
                       )}
                     </React.Fragment>
@@ -191,7 +191,7 @@ export function WorkerDetail() {
                         <div className="flex flex-wrap items-center gap-1.5"><p className="truncate text-sm font-medium">{paymentCategoryLabel(t.subCategory)}</p>{t.settlementMode && <Badge variant="outline">{t.settlementMode}</Badge>}{t.status === 'provisional' && <Badge variant="warning">pending</Badge>}</div>
                         <p className="text-xs text-muted-foreground">{formatDate(t.date)}{!affectsBalance && ' · provision'}{t.payeeName ? ` · ${t.payeeName}` : ''}</p>
                       </div>
-                      <MoneyText value={t.amount} className="text-sm" />
+                      <MoneyText value={-t.amount} signed kind="paid" className="text-sm" />
                     </div>
                   )
                 })}

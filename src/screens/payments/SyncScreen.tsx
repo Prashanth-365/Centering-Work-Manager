@@ -1,5 +1,4 @@
 import * as React from 'react'
-import { FirebaseError } from 'firebase/app'
 import { Link, useNavigate } from 'react-router-dom'
 import { CheckCircle2, FileUp, Lock, ShieldCheck, TriangleAlert } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
@@ -10,6 +9,7 @@ import { Input } from '@/components/ui/input'
 import { decryptAndSync, type SyncResult } from '@/lib/sync'
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/lib/hooks'
+import { describeSyncError } from '@/lib/syncError'
 
 export function SyncScreen() {
   const account = useAccount()
@@ -20,6 +20,7 @@ export function SyncScreen() {
   const [busy, setBusy] = React.useState(false)
   const [result, setResult] = React.useState<SyncResult>()
   const [error, setError] = React.useState('')
+  const [diagnostic, setDiagnostic] = React.useState<{ code?: string; message: string }>()
   const inputRef = React.useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
 
@@ -27,16 +28,16 @@ export function SyncScreen() {
     if (!file || !canSync || busy) return
     setBusy(true)
     setError('')
+    setDiagnostic(undefined)
     setResult(undefined)
     try {
       const text = await file.text().catch(() => { throw new Error('Could not read the selected backup file. Choose it again and retry.') })
       setResult(await decryptAndSync(text, pass, account))
     } catch (e) {
-      setError(e instanceof FirebaseError && e.code === 'permission-denied'
-        ? 'Sync was denied for this account. Confirm you have active administrator access and that the account service is enabled.'
-        : e instanceof FirebaseError && e.code === 'unauthenticated'
-          ? 'Your sign-in expired. Sign in again before syncing.'
-          : e instanceof Error ? e.message : 'Sync failed. Try again.')
+      const details = describeSyncError(e)
+      setError(details.userMessage)
+      setDiagnostic({ code: details.code, message: details.message })
+      console.error('[sync] request failed', { code: details.code ?? 'unknown', message: details.message })
     } finally {
       setBusy(false)
     }
@@ -103,7 +104,7 @@ export function SyncScreen() {
         {error && (
           <div className="flex items-start gap-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
             <TriangleAlert className="size-5 shrink-0" />
-            <p>{error}</p>
+            <div><p>{error}</p>{diagnostic && <details className="mt-2 text-xs"><summary>Sync diagnostic: {diagnostic.code ?? 'no Firebase code'}</summary><pre className="mt-1 whitespace-pre-wrap break-words">{diagnostic.message}</pre></details>}</div>
           </div>
         )}
 

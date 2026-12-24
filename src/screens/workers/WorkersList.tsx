@@ -213,7 +213,7 @@ export function WorkersList() {
                       </p>
                     </div>
                     <div className="text-right">
-                      <MoneyText value={bal.balance} balance className="text-sm" />
+                      <MoneyText value={bal.balance} balance kind="balance" className="text-sm" />
                       <p className="text-[11px] text-muted-foreground">
                         {bal.balance > 0.5 ? 'you owe' : bal.balance < -0.5 ? 'advance' : 'settled'}
                       </p>

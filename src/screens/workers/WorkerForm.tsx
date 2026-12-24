@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Check, Pencil, QrCode, Trash2, X } from 'lucide-react'
+import { Check, Pencil, Trash2, X } from 'lucide-react'
 import { FormScaffold } from '@/components/FormScaffold'
 import { PhotoPicker } from '@/components/PhotoPicker'
 import { Field } from '@/components/Field'
@@ -33,7 +33,6 @@ import { FOOD_MODES, WORKER_TYPES } from '@/lib/constants'
 import { formatDate, todayISO } from '@/lib/dates'
 import { money } from '@/lib/format'
 import { toast } from '@/lib/toast'
-import { CameraPermissionDeniedError, openCameraSettings, scanPayeeVpa } from '@/lib/native'
 import type { FoodMode, WorkerType } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -62,7 +61,6 @@ export function WorkerForm() {
   const [perWeek, setPerWeek] = React.useState('')
   const [maxDays, setMaxDays] = React.useState('')
   const [error, setError] = React.useState('')
-  const [upiError, setUpiError] = React.useState('')
   const [saving, setSaving] = React.useState(false)
   const [confirmDel, setConfirmDel] = React.useState(false)
   // Inline wage-history editing (edit existing entry by its original date).
@@ -262,15 +260,6 @@ export function WorkerForm() {
         <Field label="Bank label (optional)">
           {(fid) => <Input id={fid} value={bankLabel} onChange={(e) => setBankLabel(e.target.value)} placeholder="Bank or app name" />}
         </Field>
-        <Button type="button" variant="outline" className="w-full" onClick={async () => {
-          try { setVpa(await scanPayeeVpa()); setUpiError(''); toast.success('UPI ID read from QR. Verify before saving.') }
-          catch (e) {
-            if (e instanceof CameraPermissionDeniedError) {
-              setUpiError(e.message)
-            } else toast.error(e instanceof Error ? e.message : 'Could not scan payment QR.')
-          }
-        }}><QrCode className="size-4" />Scan UPI QR</Button>
-        {upiError.includes('Camera permission') && <div className="space-y-2"><p className="text-sm text-destructive">{upiError}</p><Button type="button" variant="outline" onClick={() => void openCameraSettings().catch(() => toast.error('Could not open app settings.'))}>Open app settings</Button></div>}
       </div>
 
       {/* Daily wage — effective-dated history (§7). */}

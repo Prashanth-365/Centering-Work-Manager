@@ -116,12 +116,12 @@ export function BuildingDetail() {
 
         {/* Money */}
         <div className="grid grid-cols-2 gap-2.5">
-          <Stat label="Running margin" value={<MoneyText value={c.margin} />} sub="Received − labour" />
-          <Stat label="Receivable" amount={c.receivable} sub="Billed, unpaid" />
+          <Stat label="Running margin" value={<MoneyText value={c.margin} kind="profit" />} sub="Received − labour" />
+          <Stat label="Receivable" amount={c.receivable} kind="outstanding" sub="Billed, unpaid" />
           <Link to={`/payments?tab=completed&category=OwnerReceipt&building=${building.id}`} aria-label="View received owner payments">
-            <Stat label="Received" amount={c.revenue} className="h-full" />
+            <Stat label="Received" amount={c.revenue} kind="received" className="h-full" />
           </Link>
-          <Stat label="Labour to date" amount={c.labour} sub="From attendance" />
+          <Stat label="Labour to date" amount={c.labour} kind="paid" sub="From attendance" />
         </div>
 
         {/* Quick actions */}
@@ -188,9 +188,9 @@ export function BuildingDetail() {
                       {(m.billAmount != null || received > 0) && (
                         <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
                           <span>
-                            Bill <MoneyText value={m.billAmount ?? 0} /> · Recd <MoneyText value={received} />
+                            Bill <MoneyText value={m.billAmount ?? 0} kind="neutral" /> · Recd <MoneyText value={received} kind="received" />
                           </span>
-                          {outstanding > 0 && <span className="font-medium">Due <MoneyText value={outstanding} /></span>}
+                          {outstanding > 0 && <span className="font-medium">Due <MoneyText value={outstanding} kind="outstanding" /></span>}
                         </div>
                       )}
                     </Link>

@@ -74,7 +74,9 @@ service cloud.firestore {
 	  }
 
 	  match /{collection}/{recordId} {
-		allow read: if isDomainCollection(collection) && isAdmin(accountId);
+		allow get: if isDomainCollection(collection) && isAdmin(accountId)
+		  && resource.data.accountId == accountId;
+		allow list: if isDomainCollection(collection) && isAdmin(accountId);
 		allow create: if isDomainCollection(collection) && isAdmin(accountId)
 		  && request.resource.data.accountId == accountId
 		  && request.resource.data.createdBy == request.auth.uid

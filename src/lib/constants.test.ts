@@ -26,9 +26,15 @@ describe('payment category labels and Finance aliases', () => {
 })
 
 describe('money tone', () => {
-  it('uses sign, not debt or payment direction', () => {
-    expect(moneyTone(10)).toBe('text-success')
-    expect(moneyTone(-10)).toBe('text-destructive')
-    expect(moneyTone(0)).toBe('text-foreground')
+  it('colors by financial meaning rather than stored sign', () => {
+    expect(moneyTone(10, 'outstanding')).toBe('text-destructive')
+    expect(moneyTone(10, 'paid')).toBe('text-destructive')
+    expect(moneyTone(10, 'received')).toBe('text-success')
+    expect(moneyTone(10, 'profit')).toBe('text-success')
+    expect(moneyTone(-10, 'profit')).toBe('text-destructive')
+    expect(moneyTone(10, 'balance')).toBe('text-destructive')
+    expect(moneyTone(-10, 'balance')).toBe('text-success')
+    expect(moneyTone(0, 'outstanding')).toBe('text-muted-foreground')
+    expect(moneyTone(10, 'neutral')).toBe('text-muted-foreground')
   })
 })

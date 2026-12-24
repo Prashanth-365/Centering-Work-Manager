@@ -16,6 +16,7 @@ import { SUBCATEGORY_FIELDS, paymentCategoryLabel } from '@/lib/constants'
 import { byId, buildingName } from '@/lib/select'
 import { formatDate } from '@/lib/dates'
 import { money, moneyTone } from '@/lib/format'
+import { MoneyText } from '@/components/MoneyText'
 import { cn } from '@/lib/utils'
 import type { Building, Mold, OtherExpenseType, Owner, SyncedTransaction, Worker } from '@/lib/types'
 import { canAutoAssign, suggestFinanceAssignment } from '@/lib/financeMatching'
@@ -315,7 +316,7 @@ export function AssignPopup({
             <div
               className={cn(
                 'flex shrink-0 items-center gap-1 font-bold',
-                moneyTone(txn.amount),
+                moneyTone(txn.amount, isCredit ? 'received' : 'paid'),
               )}
             >
               {isCredit ? (
@@ -323,7 +324,7 @@ export function AssignPopup({
               ) : (
                 <ArrowUpRight className="size-4" />
               )}
-              <span className="tabular">{money(txn.amount)}</span>
+              <MoneyText value={txn.amount} kind={isCredit ? 'received' : 'paid'} className="tabular" />
             </div>
           </div>
         </div>
@@ -343,7 +344,7 @@ export function AssignPopup({
         </div>}
 
         {splitMode && txn.subCategory === 'OwnerReceipt' ? <div className="space-y-3 rounded-xl border p-3">
-          <div className="flex items-center justify-between text-xs"><span className="text-muted-foreground">Payment remaining</span><strong>{money(splitRemaining)}</strong></div>
+          <div className="flex items-center justify-between text-xs"><span className="text-muted-foreground">Payment remaining</span><strong><MoneyText value={splitRemaining} kind="received" /></strong></div>
           {allocations.map((allocation, index) => {
             const selectedMold = molds.find((item) => item.id === allocation.moldId)
             const oldChildAmount = splitChildren.find((child) => child.buildingId === allocation.buildingId && child.moldId === allocation.moldId)?.amount ?? 0
@@ -361,12 +362,12 @@ export function AssignPopup({
                 }} disabled={!allocation.buildingId} placeholder="Floor" /></Field>
               </div>
               <div className="grid grid-cols-[1fr_auto] items-end gap-2"><Field label="Allocation"><Input type="number" min="0" max={maxAmount} step="0.01" value={allocation.amount || ''} onChange={(event) => setAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, amount: Number(event.target.value) || 0 } : item))} /></Field><Button type="button" size="sm" variant="ghost" onClick={() => setAllocations((current) => current.filter((_, itemIndex) => itemIndex !== index))}>Remove</Button></div>
-              <p className="text-[11px] text-muted-foreground">Current outstanding: {money(outstanding)}</p>
+              <p className="text-[11px] text-muted-foreground">Current outstanding: <MoneyText value={outstanding} kind="outstanding" /></p>
             </div>
           })}
           <Button type="button" variant="outline" className="w-full" onClick={addAllocation}>Add another floor</Button>
-          <div className="flex items-center justify-between rounded-lg bg-muted/40 p-2.5 text-sm"><span>Remaining after allocations</span><strong>{money(allocationRemainder)}</strong></div>
-          {allocationRemainder > 0 && <label className="flex items-start gap-2 rounded-lg border border-amber-500/30 p-2.5 text-xs"><input type="checkbox" checked={explicitAdvance} onChange={(event) => setExplicitAdvance(event.target.checked)} className="mt-0.5" /><span>Record the remaining {money(allocationRemainder)} as an explicit unassigned advance.</span></label>}
+          <div className="flex items-center justify-between rounded-lg bg-muted/40 p-2.5 text-sm"><span>Remaining after allocations</span><strong><MoneyText value={allocationRemainder} kind="received" /></strong></div>
+          {allocationRemainder > 0 && <label className="flex items-start gap-2 rounded-lg border border-amber-500/30 p-2.5 text-xs"><input type="checkbox" checked={explicitAdvance} onChange={(event) => setExplicitAdvance(event.target.checked)} className="mt-0.5" /><span>Record the remaining <MoneyText value={allocationRemainder} kind="received" /> as an explicit unassigned advance.</span></label>}
           {duplicateAllocationTarget && <p className="text-xs text-destructive">A floor can only appear once per split.</p>}
           <Button type="button" className="w-full" disabled={!allocations.length && !explicitAdvance || duplicateAllocationTarget || allocations.some((allocation) => !allocation.buildingId || !allocation.moldId || allocation.amount <= 0) || saving} onClick={() => void doSplit()}>{saving ? 'Saving allocations…' : 'Save floor allocations'}</Button>
         </div> : <div className="space-y-2.5">

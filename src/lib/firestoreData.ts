@@ -28,8 +28,8 @@ function store() {
   if (!firestore) throw new Error('Firebase is not configured. Set the required VITE_FIREBASE_* values.')
   return firestore
 }
-export async function listDomainPage<T>(name: DomainCollection, constraints: QueryConstraint[], pageSize: number, orderField = 'date', cursor?: DocumentSnapshot): Promise<{ rows: T[]; cursor?: DocumentSnapshot; hasMore: boolean }> {
-  const snap = await getDocs(accountQuery(name, [...constraints, orderBy(orderField, 'desc'), orderBy(documentId()), ...(cursor ? [startAfter(cursor)] : []), limit(pageSize + 1)]))
+export async function listDomainPage<T>(name: DomainCollection, constraints: QueryConstraint[], pageSize: number, orderField = 'date', cursor?: DocumentSnapshot, tieBreakField?: string): Promise<{ rows: T[]; cursor?: DocumentSnapshot; hasMore: boolean }> {
+  const snap = await getDocs(accountQuery(name, [...constraints, orderBy(orderField, 'desc'), ...(tieBreakField ? [orderBy(tieBreakField, 'desc')] : []), orderBy(documentId()), ...(cursor ? [startAfter(cursor)] : []), limit(pageSize + 1)]))
   const docs = snap.docs.slice(0, pageSize)
   return { rows: docs.map((d) => fromSnapshot<T>(d.id, d.data())), cursor: docs.at(-1), hasMore: snap.docs.length > pageSize }
 }
@@ -55,9 +55,14 @@ export async function listDomain<T>(name: DomainCollection, constraints: QueryCo
   const snap = await getDocs(accountQuery(name, constraints))
   return snap.docs.map((d) => fromSnapshot<T>(d.id, d.data()))
 }
-export async function listDeletedFinanceTransactionIds(): Promise<Set<string>> {
-  const snap = await getDocs(query(accountCollection('syncedTransactions'), where('accountId', '==', getActiveAccountId())))
-  return new Set(snap.docs.filter((row) => row.get('deletedAt') != null).map((row) => row.id))
+export async function listDeletedFinanceTransactionIds(ids: string[]): Promise<Set<string>> {
+  const uniqueIds = [...new Set(ids)]
+  const deletedIds = new Set<string>()
+  for (let offset = 0; offset < uniqueIds.length; offset += 30) {
+    const snap = await getDocs(query(accountCollection('syncedTransactions'), where('accountId', '==', getActiveAccountId()), where(documentId(), 'in', uniqueIds.slice(offset, offset + 30))))
+    for (const row of snap.docs) if (row.data().deletedAt != null) deletedIds.add(row.id)
+  }
+  return deletedIds
 }
 export async function getDomain<T>(name: DomainCollection, id: string): Promise<T | undefined> {
   const snap = await getDoc(accountDocument(name, id))

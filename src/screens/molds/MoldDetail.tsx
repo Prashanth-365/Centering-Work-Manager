@@ -119,11 +119,11 @@ export function MoldDetail() {
         </div>
 
         <div className="grid grid-cols-3 gap-2.5">
-          <Stat label="Bill" amount={mold.billAmount ?? 0} />
+          <Stat label="Bill" amount={mold.billAmount ?? 0} kind="outstanding" />
           <Link to={`/payments?tab=completed&category=OwnerReceipt&building=${mold.buildingId}&mold=${mold.id}`} aria-label="View received owner payments for this floor">
-            <Stat label="Received" amount={received} className="h-full" />
+            <Stat label="Received" amount={received} kind="received" className="h-full" />
           </Link>
-          <Stat label="Outstanding" amount={outstanding} />
+          <Stat label="Outstanding" amount={outstanding} kind="outstanding" />
         </div>
 
         {/* Quick status actions. Each advances the work status and stamps its

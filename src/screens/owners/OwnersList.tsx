@@ -85,7 +85,7 @@ export function OwnersList() {
                     </div>
                     {outstanding > 0 && (
                       <div className="text-right">
-                        <MoneyText value={outstanding} className="text-sm" />
+                        <MoneyText value={outstanding} kind="outstanding" className="text-sm" />
                         <p className="text-[11px] text-muted-foreground">due</p>
                       </div>
                     )}

@@ -16,7 +16,15 @@ export function confirmedTransactions<T extends SyncedTransaction>(transactions:
 
 /** Transactions that contribute to financial totals and completed-payment views. */
 export function assignedSettledTransactions<T extends SyncedTransaction>(transactions: T[]): T[] {
-  return transactions.filter((txn) => txn.assignmentStatus === 'assigned' && countsAsSettled(txn) && !txn.locallyDeleted && txn.splitRole !== 'source')
+  return orderCompletedTransactions(transactions.filter((txn) => txn.assignmentStatus === 'assigned' && countsAsSettled(txn) && !txn.locallyDeleted && !txn.mergedBankTxnId && txn.splitRole !== 'source'))
+}
+
+export function orderCompletedTransactions<T extends SyncedTransaction>(transactions: T[]): T[] {
+  return [...transactions].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt ?? b.firstSeenAt ?? 0) - (a.createdAt ?? a.firstSeenAt ?? 0) || a.id.localeCompare(b.id))
+}
+
+export function paymentNet(transactions: SyncedTransaction[]): number {
+  return transactions.reduce((total, transaction) => total + (transaction.direction === 'credit' ? transaction.amount : -transaction.amount), 0)
 }
 
 export function pendingOnlineTransactions(transactions: SyncedTransaction[]): SyncedTransaction[] {

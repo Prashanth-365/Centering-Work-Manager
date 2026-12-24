@@ -492,7 +492,7 @@ export function BillEditor() {
                 }
                 className="h-9 text-center"
               />
-              <span className="tabular whitespace-nowrap text-right text-sm font-medium">{money(extraAmount(x))}</span>
+              <MoneyText value={extraAmount(x)} kind="outstanding" className="text-right text-sm font-medium" />
               <button
                 type="button"
                 className="text-muted-foreground transition hover:text-destructive"
@@ -526,14 +526,14 @@ export function BillEditor() {
                   onChange={(e) => patch({ advance: Number(e.target.value) || 0 })}
                   className="max-w-40"
                 />
-                <Button type="button" variant="outline" size="sm" onClick={() => patch({ advance: trackedAdvance })}>
-                  Use tracked {money(trackedAdvance)}
+                 <Button type="button" variant="outline" size="sm" onClick={() => patch({ advance: trackedAdvance })}>
+                   Use tracked <MoneyText value={trackedAdvance} kind="received" />
                 </Button>
               </div>
             )}
           </Field>
           <p className="text-xs text-muted-foreground">
-            Tracked = assigned owner receipts for this floor ({money(trackedAdvance)}). Reference only — the
+             Tracked = assigned owner receipts for this floor (<MoneyText value={trackedAdvance} kind="received" />). Reference only — the
             printed bill shows just the advance amount above.
           </p>
         </div>
@@ -585,29 +585,29 @@ export function BillEditor() {
           </div>
           <div className="flex items-baseline justify-between gap-3">
             <span className="text-muted-foreground">Area amount</span>
-            <MoneyText value={totals.areaAmount} decimals className="whitespace-nowrap" />
+            <MoneyText value={totals.areaAmount} decimals kind="outstanding" className="whitespace-nowrap" />
           </div>
           {bill.extras.filter((x) => x.name || extraAmount(x) > 0).map((x, i) => (
             <div key={i} className="flex items-baseline justify-between gap-3">
               <span className="truncate text-muted-foreground">
                 {x.name || '—'} {x.qty || 0} × {money(Number(x.rate) || 0)}
               </span>
-              <MoneyText value={extraAmount(x)} decimals className="whitespace-nowrap" />
+              <MoneyText value={extraAmount(x)} decimals kind="outstanding" className="whitespace-nowrap" />
             </div>
           ))}
           <div className="flex items-baseline justify-between gap-3 border-t-2 border-primary pt-2 text-base font-bold text-primary">
             <span>TOTAL</span>
-            <MoneyText value={totals.total} decimals className="whitespace-nowrap" />
+            <MoneyText value={totals.total} decimals kind="outstanding" className="whitespace-nowrap" />
           </div>
           {totals.advance > 0 && (
             <>
               <div className="flex items-baseline justify-between gap-3">
                 <span>Less: advance received</span>
-                <MoneyText value={-totals.advance} decimals className="whitespace-nowrap" />
+                <MoneyText value={-totals.advance} decimals kind="received" className="whitespace-nowrap" />
               </div>
-              <div className="flex items-baseline justify-between gap-3 font-bold text-success">
+              <div className="flex items-baseline justify-between gap-3 font-bold text-destructive">
                 <span>BALANCE DUE</span>
-                <MoneyText value={totals.balance} decimals className="whitespace-nowrap" />
+                <MoneyText value={totals.balance} decimals kind="outstanding" className="whitespace-nowrap" />
               </div>
             </>
           )}
@@ -618,7 +618,7 @@ export function BillEditor() {
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-background/95 p-3 backdrop-blur safe-bottom">
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-3">
           <div className="min-w-0 text-sm">
-            <p className="truncate font-semibold"><MoneyText value={totals.total} /></p>
+            <p className="truncate font-semibold"><MoneyText value={totals.total} kind="neutral" /></p>
             <p className="truncate text-xs text-muted-foreground">{areaDisplay(totals.sqft, unit)} sqft</p>
           </div>
           <div className="flex gap-2">

@@ -293,10 +293,10 @@ export function Dashboard() {
                           )}
                           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                             <span className="text-muted-foreground">
-                              Margin <MoneyText value={margin} className="text-xs" />
+                              Margin <MoneyText value={margin} kind="profit" className="text-xs" />
                             </span>
                             {unpaidDoneAmount > 0 && (
-                              <Badge variant="outline">unpaid <MoneyText value={unpaidDoneAmount} /></Badge>
+                              <Badge variant="outline">unpaid <MoneyText value={unpaidDoneAmount} kind="outstanding" /></Badge>
                             )}
                           </div>
                         </div>
@@ -326,7 +326,7 @@ export function Dashboard() {
                           {owner ?? 'No owner'} · {days} days overdue
                         </p>
                       </div>
-                      {amount > 0 && <MoneyText value={amount} className="text-sm font-bold" />}
+                      {amount > 0 && <MoneyText value={amount} kind="outstanding" className="text-sm font-bold" />}
                       <ChevronRight className="size-4 text-muted-foreground" />
                     </Link>
                   ))}
@@ -342,23 +342,23 @@ export function Dashboard() {
               <PeriodSelector period={moneyPeriod} onChange={setMoneyPeriod} weekStartsOn={ws} />
               <div className="grid grid-cols-2 gap-2.5">
                 <Link to={`/profit?type=${moneyPeriod.type}&anchor=${moneyPeriod.anchor}`} className="block transition active:scale-[0.99]">
-                  <Stat label="Total profit" value={<MoneyText value={totalProfit} />} icon={TrendingUp} sub="View breakdown" />
+                  <Stat label="Total profit" value={<MoneyText value={totalProfit} kind="profit" />} icon={TrendingUp} sub="View breakdown" />
                 </Link>
                 <Link to="/buildings?filter=due" className="block transition active:scale-[0.99]">
-                  <Stat label="Receivables" amount={totalReceivable} icon={HandCoins} sub="Owners owe you" />
+                  <Stat label="Receivables" amount={totalReceivable} kind="outstanding" icon={HandCoins} sub="Owners owe you" />
                 </Link>
                 <Link to="/workers?filter=owed" className="block transition active:scale-[0.99]">
-                  <Stat label="Owed to workers" amount={workerOwed.total} icon={Wallet} sub={`${workerOwed.rows.length} workers`} />
+                  <Stat label="Owed to workers" amount={workerOwed.total} kind="paid" icon={Wallet} sub={`${workerOwed.rows.length} workers`} />
                 </Link>
                 <Link to="/weekly" className="block transition active:scale-[0.99]">
-                  <Stat label="This week" amount={week.totals.total} icon={Banknote} sub={<>Paid <MoneyText value={week.totals.paid} /></>} />
+                  <Stat label="This week" amount={week.totals.total} kind="paid" icon={Banknote} sub={<>Paid <MoneyText value={week.totals.paid} kind="paid" /></>} />
                 </Link>
               </div>
             </section>
 
             {/* Overhead */}
             <section className="space-y-2.5">
-              <SectionTitle icon={Banknote} title="Overhead" trailing={<MoneyText value={ohPeriodTotals.total} className="text-xs" />} />
+              <SectionTitle icon={Banknote} title="Overhead" trailing={<MoneyText value={ohPeriodTotals.total} kind="paid" className="text-xs" />} />
               <PeriodSelector period={ohPeriod} onChange={setOhPeriod} weekStartsOn={ws} />
               <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card shadow-card">
                 {overheadLines.map((line) =>
@@ -374,7 +374,7 @@ export function Dashboard() {
                         <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium">calculated</span>
                       </span>
                       <span className="flex items-center gap-1">
-                        <MoneyText value={line.amount} className="text-sm font-medium" />
+                              <MoneyText value={line.amount} kind="paid" className="text-sm font-medium" />
                         <ChevronRight className="size-4 text-muted-foreground" />
                       </span>
                     </button>
@@ -386,7 +386,7 @@ export function Dashboard() {
                     >
                       <span className="text-sm text-muted-foreground">{line.label}</span>
                       <span className="flex items-center gap-1">
-                        <MoneyText value={line.amount} className="text-sm font-medium" />
+                        <MoneyText value={line.amount} kind="paid" className="text-sm font-medium" />
                         <ChevronRight className="size-4 text-muted-foreground" />
                       </span>
                     </Link>
@@ -394,7 +394,7 @@ export function Dashboard() {
                 )}
                 <div className="flex items-center justify-between gap-2 bg-muted/40 px-3.5 py-2.5 font-semibold">
                   <span className="text-sm">Total overhead</span>
-                  <MoneyText value={ohPeriodTotals.total} className="text-sm" />
+                  <MoneyText value={ohPeriodTotals.total} kind="paid" className="text-sm" />
                 </div>
               </div>
             </section>
@@ -419,10 +419,10 @@ export function Dashboard() {
                       <div className="min-w-0">
                         <p className="truncate text-sm font-medium">{buildingName(b, ownersById)}</p>
                         <p className="tabular text-xs text-muted-foreground">
-                          <MoneyText value={revenue} /> recd · <MoneyText value={labour} /> labour
+                          <MoneyText value={revenue} kind="received" /> recd · <MoneyText value={labour} kind="paid" /> labour
                         </p>
                       </div>
-                      <MoneyText value={margin} className="text-sm" />
+                      <MoneyText value={margin} kind="profit" className="text-sm" />
                     </Link>
                   ))}
               </div>
@@ -431,7 +431,7 @@ export function Dashboard() {
             {/* Who you owe */}
             {workerOwed.rows.length > 0 && (
               <section className="space-y-2.5">
-                <SectionTitle icon={Wallet} title="You owe" trailing={<MoneyText value={workerOwed.total} className="text-xs" />} to="/weekly" />
+                <SectionTitle icon={Wallet} title="You owe" trailing={<MoneyText value={workerOwed.total} kind="paid" className="text-xs" />} to="/weekly" />
                 <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
                   {workerOwed.rows.slice(0, 6).map(({ w, bal }) => (
                     <Link
@@ -441,7 +441,7 @@ export function Dashboard() {
                     >
                       <Thumb blob={w.photoThumb} name={w.name} className="size-9 text-xs" />
                       <p className="min-w-0 flex-1 truncate text-sm font-medium">{w.name}</p>
-                      <MoneyText value={bal} className="text-sm" />
+                      <MoneyText value={bal} kind="balance" className="text-sm" />
                     </Link>
                   ))}
                 </div>
@@ -523,12 +523,12 @@ function FoodBreakdownDialog({
               <div key={w.id} className="flex items-center gap-3 px-3 py-2.5">
                 <Thumb blob={w.photoThumb} name={w.name} className="size-8 text-xs" />
                 <p className="min-w-0 flex-1 truncate text-sm font-medium">{w.name}</p>
-                <MoneyText value={food} className="text-sm" />
+                <MoneyText value={food} kind="paid" className="text-sm" />
               </div>
             ))}
             <div className="flex items-center justify-between gap-2 bg-muted/40 px-3 py-2.5 font-semibold">
               <span className="text-sm">Total food</span>
-              <MoneyText value={total} className="text-sm" />
+              <MoneyText value={total} kind="paid" className="text-sm" />
             </div>
           </div>
         )}

@@ -30,7 +30,7 @@ export function PaymentDetailsDialog({
         <div className="space-y-4">
           <div className="rounded-xl border bg-muted/40 p-4">
             <p className="text-sm font-medium text-muted-foreground">{paymentCategoryLabel(transaction.subCategory)}</p>
-            <MoneyText value={transaction.amount} className="mt-1 block text-2xl font-bold" />
+            <MoneyText value={transaction.direction === 'credit' ? transaction.amount : -transaction.amount} signed kind={transaction.direction === 'credit' ? 'received' : 'paid'} className="mt-1 block text-2xl font-bold" />
             <p className="mt-1 text-sm text-muted-foreground">{formatDate(transaction.date)}{time ? ` · ${time}` : ''}</p>
           </div>
           <div className="flex flex-wrap gap-1.5">

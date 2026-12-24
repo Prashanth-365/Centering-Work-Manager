@@ -1,4 +1,4 @@
-import { money, moneySigned, moneyTone } from '@/lib/format'
+import { money, moneySigned, moneyTone, type MoneyKind } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 export function MoneyText({
@@ -8,6 +8,7 @@ export function MoneyText({
   balance,
   className,
   muted,
+  kind = 'neutral',
 }: {
   value: number
   signed?: boolean
@@ -15,9 +16,10 @@ export function MoneyText({
   balance?: boolean
   className?: string
   muted?: boolean
+  kind?: MoneyKind
 }) {
   return (
-    <span className={cn('tabular font-semibold', className, moneyTone(value), muted && value === 0 && 'text-muted-foreground')}>
+    <span className={cn('tabular font-semibold', className, moneyTone(value, kind), muted && value === 0 && 'text-muted-foreground')}>
       {signed || balance || (decimals && value < 0) ? moneySigned(value, decimals) : money(value, decimals)}
     </span>
   )

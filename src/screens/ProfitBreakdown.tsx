@@ -105,10 +105,10 @@ export function ProfitBreakdown() {
         <div className="rounded-xl border border-border bg-card p-4 text-center shadow-card">
           <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Net profit</p>
           <p className="mt-1 text-3xl font-bold leading-none">
-            <MoneyText value={net} />
+            <MoneyText value={net} kind="profit" />
           </p>
           <p className="mt-1.5 text-xs text-muted-foreground">
-            {money(totalMargin)} margin − {money(oh.total)} overhead
+            <MoneyText value={totalMargin} kind="profit" /> margin − <MoneyText value={oh.total} kind="paid" /> overhead
           </p>
         </div>
 
@@ -131,16 +131,16 @@ export function ProfitBreakdown() {
                       <div className="min-w-0">
                         <p className="truncate text-sm font-medium">{buildingName(b, ownersById)}</p>
                         <p className="tabular text-xs text-muted-foreground">
-                          {money(revenue)} revenue · {money(labour)} labour
+                          <MoneyText value={revenue} kind="received" /> revenue · <MoneyText value={labour} kind="paid" /> labour
                         </p>
                       </div>
-                      <MoneyText value={margin} className="text-sm" />
+                      <MoneyText value={margin} kind="profit" className="text-sm" />
                     </div>
                   ))
                 )}
                 <div className="flex items-center justify-between gap-2 bg-muted/40 px-3.5 py-2.5 font-semibold">
                   <span className="text-sm">Total margin</span>
-                  <MoneyText value={totalMargin} className="text-sm" />
+                  <MoneyText value={totalMargin} kind="profit" className="text-sm" />
                 </div>
               </div>
             </section>
@@ -155,12 +155,12 @@ export function ProfitBreakdown() {
                 {overheadLines.map((x) => (
                   <div key={x.label} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
                     <span className="text-sm text-muted-foreground">{x.label}</span>
-                    <span className="tabular text-sm font-medium">{money(x.v)}</span>
+                    <MoneyText value={x.v} kind="paid" className="text-sm" />
                   </div>
                 ))}
                 <div className="flex items-center justify-between gap-2 bg-muted/40 px-3.5 py-2.5 font-semibold">
                   <span className="text-sm">Total overhead</span>
-                  <span className="tabular text-sm">{money(oh.total)}</span>
+                  <MoneyText value={oh.total} kind="paid" className="text-sm" />
                 </div>
               </div>
             </section>
@@ -168,7 +168,7 @@ export function ProfitBreakdown() {
             {/* Net */}
             <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-3 shadow-card">
               <span className="text-sm font-semibold">Net profit</span>
-              <MoneyText value={net} className="text-base" />
+              <MoneyText value={net} kind="profit" className="text-base" />
             </div>
           </>
         )}

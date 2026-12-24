@@ -78,9 +78,9 @@ export function ReviewCard({
             {txn.description ? ` · ${txn.description}` : ''}
           </p>
         </div>
-        <div className={cn('flex shrink-0 items-center gap-1 font-bold', moneyTone(txn.amount))}>
+        <div className={cn('flex shrink-0 items-center gap-1 font-bold', moneyTone(txn.amount, isCredit ? 'received' : 'paid'))}>
           {isCredit ? <ArrowDownLeft className="size-4" /> : <ArrowUpRight className="size-4" />}
-          <MoneyText value={txn.amount} />
+          <MoneyText value={isCredit ? txn.amount : -txn.amount} signed kind={isCredit ? 'received' : 'paid'} />
         </div>
       </div>
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assignedSettledTransactions, buildUpiPayUrl, confirmedTransactions, extractVpaFromUpiUri, matchImportedPayment } from './settlement'
+import { assignedSettledTransactions, buildUpiPayUrl, confirmedTransactions, extractVpaFromUpiUri, matchImportedPayment, paymentNet } from './settlement'
 import type { SyncedTransaction } from './types'
 
 const candidate = (overrides: Partial<Parameters<typeof matchImportedPayment>[0]> = {}) => ({
@@ -7,6 +7,10 @@ const candidate = (overrides: Partial<Parameters<typeof matchImportedPayment>[0]
   source: 'upiInApp' as const, settlementMode: 'online' as const, status: 'provisional' as const,
   ...overrides,
 })
+
+  it('calculates loaded Completed net using transaction direction', () => {
+    expect(paymentNet([txn({ amount: 120, direction: 'credit' }), txn({ amount: 45, direction: 'debit' })])).toBe(75)
+  })
 
 const txn = (overrides: Partial<SyncedTransaction> = {}): SyncedTransaction => ({
   id: 'tx-1', date: '2026-03-10', amount: 500, direction: 'debit', subCategory: 'Wage',
@@ -63,6 +67,23 @@ describe('settlement helpers', () => {
       txn({ id: 'split-source', splitRole: 'source', splitGroupId: 'split-1', status: 'confirmed' }),
     ]
     expect(assignedSettledTransactions(rows).map((row) => row.id)).toEqual(['confirmed', 'legacy'])
+  })
+
+  it('returns saved cash and online-success payments in Completed while excluding provisional, failed and duplicate rows', () => {
+    const savedCash = txn({ id: 'cash-payment', source: 'manualCash', settlementMode: 'cash', status: 'confirmed', createdAt: 300 })
+    const savedOnlineSuccess = txn({ id: 'online-success', source: 'upiInApp', settlementMode: 'online', status: 'confirmed', createdAt: 200 })
+    const provisionalOnline = txn({ id: 'online-pending', source: 'upiInApp', settlementMode: 'online', status: 'provisional', createdAt: 400 })
+    const failedOnline = txn({ id: 'online-failed', source: 'upiInApp', settlementMode: 'online', status: 'failed', createdAt: 500 })
+    const duplicateOnline = txn({ id: 'online-duplicate', source: 'upiInApp', settlementMode: 'online', status: 'duplicate', createdAt: 600 })
+    expect(assignedSettledTransactions([savedCash, savedOnlineSuccess, provisionalOnline, failedOnline, duplicateOnline]).map((row) => row.id)).toEqual(['cash-payment', 'online-success'])
+  })
+
+  it('orders same-day payments by creation time so the newest save is in the first batch', () => {
+    const firstBatch = assignedSettledTransactions([
+      txn({ id: 'older-same-day', date: '2026-03-10', status: 'confirmed', createdAt: 100 }),
+      txn({ id: 'newer-same-day', date: '2026-03-10', status: 'confirmed', createdAt: 200 }),
+    ])
+    expect(firstBatch[0].id).toBe('newer-same-day')
   })
 
   it('extracts a bare UPI ID from a UPI payment QR or plain-ID QR', () => {

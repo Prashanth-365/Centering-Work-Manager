@@ -1,8 +1,6 @@
 package app.centering.manager.plugins;
 
 import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.net.Uri;
 
 import androidx.activity.result.ActivityResult;
@@ -15,48 +13,9 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.util.Locale;
-import java.util.List;
 
 @CapacitorPlugin(name = "UpiIntent")
 public class UpiIntentPlugin extends Plugin {
-	@PluginMethod
-	public void getInstalledUpiApps(PluginCall call) {
-		Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("upi://pay"));
-		PackageManager packageManager = getContext().getPackageManager();
-		List<ResolveInfo> handlers = packageManager.queryIntentActivities(intent, 0);
-		com.getcapacitor.JSArray apps = new com.getcapacitor.JSArray();
-		for (ResolveInfo handler : handlers) {
-			if (handler.activityInfo == null) continue;
-			JSObject app = new JSObject();
-			app.put("packageName", handler.activityInfo.packageName);
-			app.put("name", handler.loadLabel(packageManager).toString());
-			apps.put(app);
-		}
-		JSObject result = new JSObject();
-		result.put("apps", apps);
-		call.resolve(result);
-	}
-
-	@PluginMethod
-	public void openUpiApp(PluginCall call) {
-		String packageName = call.getString("packageName");
-		if (packageName == null || packageName.trim().isEmpty()) {
-			call.reject("Choose an installed UPI app.");
-			return;
-		}
-		try {
-			Intent launchIntent = getContext().getPackageManager().getLaunchIntentForPackage(packageName);
-			if (launchIntent == null) {
-				call.reject("The selected app cannot be opened.");
-				return;
-			}
-			getContext().startActivity(launchIntent);
-			call.resolve();
-		} catch (Exception exception) {
-			call.reject("The selected UPI app could not be opened.", exception);
-		}
-	}
-
 	@PluginMethod
 	public void launch(PluginCall call) {
 		String rawUrl = call.getString("url");

@@ -13,15 +13,16 @@ import { rankRecentBuildings } from '@/lib/financeMatching'
 import { buildingName, byId } from '@/lib/select'
 import { todayISO } from '@/lib/dates'
 import { money } from '@/lib/format'
+import { MoneyText } from '@/components/MoneyText'
 import { moldOutstanding } from '@/lib/compute/profit'
 import { clampSplitPrefill } from '@/lib/paymentSplit'
-import { CameraPermissionDeniedError, copyText, getInstalledUpiApps, isAndroid, isNative, onAppStateChange, openCameraSettings, openUpiApp, scanPayeeVpa } from '@/lib/native'
+import { copyText, isAndroid, isNative, launchUpiPayment, onAppStateChange } from '@/lib/native'
 import { workerBalance } from '@/lib/compute/balance'
 import type { WeekStart } from '@/lib/dates'
-import { QrCode } from 'lucide-react'
 import type { SettlementSource, SettlementStatus, SubCategory, SyncedTransaction } from '@/lib/types'
 import { toast } from '@/lib/toast'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { buildUpiPayUrl } from '@/lib/settlement'
 
 export function PaymentEntry() {
   const navigate = useNavigate()
@@ -48,9 +49,6 @@ export function PaymentEntry() {
   const [note, setNote] = React.useState('')
   const [vpa, setVpa] = React.useState(params.get('vpa') || '')
   const [payeeName, setPayeeName] = React.useState(params.get('payeeName') || '')
-  const [upiApps, setUpiApps] = React.useState<{ packageName: string; name: string }[]>([])
-  const [upiPickerOpen, setUpiPickerOpen] = React.useState(false)
-  const [cameraDenied, setCameraDenied] = React.useState(false)
   const [manualAppReturned, setManualAppReturned] = React.useState(false)
   const manualAppOpenedRef = React.useRef(false)
   const [saving, setSaving] = React.useState(false)
@@ -86,19 +84,20 @@ export function PaymentEntry() {
     }
   }), [])
 
-  async function openManualUpiApp(packageName: string) {
+  async function launchNativeUpiChooser() {
     if (!vpa.trim()) { toast.error('Enter the payee UPI ID first.'); return }
     if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) { toast.error('Enter an amount greater than zero.'); return }
     try {
       await copyText(vpa.trim())
       manualAppOpenedRef.current = true
-      setUpiPickerOpen(false)
-      await openUpiApp(packageName)
-      toast.success('UPI ID copied. Paste it in the UPI app and enter the amount shown here.')
+      const upiUrl = buildUpiPayUrl({ upiId: vpa.trim(), name: payeeName || worker?.name || 'Payee', amount: Number(amount), note: note || paymentCategoryLabel(category) })
+      await launchUpiPayment(upiUrl)
+      setManualAppReturned(true)
+      manualAppOpenedRef.current = false
+      toast.success('UPI ID copied. Verify the payment result before recording it.')
     } catch (error) {
       manualAppOpenedRef.current = false
-      toast.error(error instanceof Error ? error.message : 'Could not open the selected UPI app.')
-      return
+      toast.error(error instanceof Error ? error.message : 'Could not open a UPI payment app.')
     }
   }
 
@@ -162,9 +161,7 @@ export function PaymentEntry() {
           continueToPaymentConfirmation()
         } else {
           if (!canLaunchUpi) { toast.error('Enter a valid amount and payment details first.'); return }
-          setUpiApps([])
-          setUpiPickerOpen(true)
-          void getInstalledUpiApps().then(setUpiApps).catch(() => setUpiApps([]))
+          await launchNativeUpiChooser()
         }
       }
     } catch (error) {
@@ -195,8 +192,8 @@ export function PaymentEntry() {
           const outstanding = selected ? moldOutstanding(selected, transactions) : 0
           const others = ownerAllocations.reduce((sum, item, otherIndex) => sum + (otherIndex === index ? 0 : item.amount), 0)
           const maxAmount = Math.min(outstanding, Math.max(0, (Number(amount) || 0) - others))
-          return <div key={index} className="space-y-2 rounded-lg bg-muted/30 p-2.5"><div className="grid grid-cols-2 gap-2"><Field label="Building"><Combobox options={rankRecentBuildings(buildings, molds).map((building) => ({ value: building.id, label: buildingName(building, ownersById), sublabel: building.location }))} value={allocation.buildingId || undefined} onChange={(value) => setOwnerAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { buildingId: value ?? '', moldId: '', amount: 0 } : item))} placeholder="Building" /></Field><Field label="Floor"><Combobox options={molds.filter((mold) => mold.buildingId === allocation.buildingId).map((mold) => ({ value: mold.id, label: mold.floorName }))} value={allocation.moldId || undefined} disabled={!allocation.buildingId} onChange={(value) => { const mold = molds.find((item) => item.id === value); const balance = mold ? moldOutstanding(mold, transactions) : 0; setOwnerAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, moldId: value ?? '', amount: clampSplitPrefill(balance, Math.max(0, (Number(amount) || 0) - others)) } : item)) }} placeholder="Floor" /></Field></div><div className="grid grid-cols-[1fr_auto] items-end gap-2"><Field label="Allocation"><Input type="number" min="0" max={maxAmount} step="0.01" value={allocation.amount || ''} onChange={(event) => setOwnerAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, amount: Number(event.target.value) || 0 } : item))} /></Field><Button type="button" size="sm" variant="ghost" onClick={() => setOwnerAllocations((current) => current.filter((_, itemIndex) => itemIndex !== index))}>Remove</Button></div><p className="text-[11px] text-muted-foreground">Current outstanding: {money(outstanding)}</p></div>
-        })}<Button type="button" variant="outline" className="w-full" onClick={() => setOwnerAllocations((current) => [...current, { buildingId: '', moldId: '', amount: 0 }])}>Add another floor</Button><div className="flex items-center justify-between rounded-lg bg-muted/40 p-2.5 text-sm"><span>Remaining</span><strong>{money(ownerAllocationRemainder)}</strong></div>{ownerAllocationRemainder > 0 && <label className="flex items-start gap-2 rounded-lg border border-amber-500/30 p-2.5 text-xs"><input type="checkbox" checked={ownerAdvanceExplicit} onChange={(event) => setOwnerAdvanceExplicit(event.target.checked)} className="mt-0.5"/><span>Record {money(ownerAllocationRemainder)} as an explicit unassigned advance.</span></label>}</div> : <><Field label="Building"><Combobox value={buildingId} onChange={(value) => { setBuildingId(value ?? ''); setMoldId('') }} options={rankRecentBuildings(buildings, molds).map((building) => ({ value: building.id, label: buildingName(building, ownersById), sublabel: building.location }))} placeholder="Select building" /></Field><Field label="Floor"><Combobox value={moldId} onChange={(value) => setMoldId(value ?? '')} options={molds.filter((mold) => mold.buildingId === buildingId).map((mold) => ({ value: mold.id, label: mold.floorName }))} placeholder="Select floor" disabled={!buildingId} /></Field></>}
+          return <div key={index} className="space-y-2 rounded-lg bg-muted/30 p-2.5"><div className="grid grid-cols-2 gap-2"><Field label="Building"><Combobox options={rankRecentBuildings(buildings, molds).map((building) => ({ value: building.id, label: buildingName(building, ownersById), sublabel: building.location }))} value={allocation.buildingId || undefined} onChange={(value) => setOwnerAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { buildingId: value ?? '', moldId: '', amount: 0 } : item))} placeholder="Building" /></Field><Field label="Floor"><Combobox options={molds.filter((mold) => mold.buildingId === allocation.buildingId).map((mold) => ({ value: mold.id, label: mold.floorName }))} value={allocation.moldId || undefined} disabled={!allocation.buildingId} onChange={(value) => { const mold = molds.find((item) => item.id === value); const balance = mold ? moldOutstanding(mold, transactions) : 0; setOwnerAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, moldId: value ?? '', amount: clampSplitPrefill(balance, Math.max(0, (Number(amount) || 0) - others)) } : item)) }} placeholder="Floor" /></Field></div><div className="grid grid-cols-[1fr_auto] items-end gap-2"><Field label="Allocation"><Input type="number" min="0" max={maxAmount} step="0.01" value={allocation.amount || ''} onChange={(event) => setOwnerAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, amount: Number(event.target.value) || 0 } : item))} /></Field><Button type="button" size="sm" variant="ghost" onClick={() => setOwnerAllocations((current) => current.filter((_, itemIndex) => itemIndex !== index))}>Remove</Button></div><p className="text-[11px] text-muted-foreground">Current outstanding: <MoneyText value={outstanding} kind="outstanding" /></p></div>
+        })}<Button type="button" variant="outline" className="w-full" onClick={() => setOwnerAllocations((current) => [...current, { buildingId: '', moldId: '', amount: 0 }])}>Add another floor</Button><div className="flex items-center justify-between rounded-lg bg-muted/40 p-2.5 text-sm"><span>Remaining</span><strong><MoneyText value={ownerAllocationRemainder} kind="received" /></strong></div>{ownerAllocationRemainder > 0 && <label className="flex items-start gap-2 rounded-lg border border-amber-500/30 p-2.5 text-xs"><input type="checkbox" checked={ownerAdvanceExplicit} onChange={(event) => setOwnerAdvanceExplicit(event.target.checked)} className="mt-0.5"/><span>Record <MoneyText value={ownerAllocationRemainder} kind="received" /> as an explicit unassigned advance.</span></label>}</div> : <><Field label="Building"><Combobox value={buildingId} onChange={(value) => { setBuildingId(value ?? ''); setMoldId('') }} options={rankRecentBuildings(buildings, molds).map((building) => ({ value: building.id, label: buildingName(building, ownersById), sublabel: building.location }))} placeholder="Select building" /></Field><Field label="Floor"><Combobox value={moldId} onChange={(value) => setMoldId(value ?? '')} options={molds.filter((mold) => mold.buildingId === buildingId).map((mold) => ({ value: mold.id, label: mold.floorName }))} placeholder="Select floor" disabled={!buildingId} /></Field></>}
       </>}
       {fields.includes('materialDescription') && <Field label="Material / payee"><Input value={material} onChange={(e) => setMaterial(e.target.value)} required /></Field>}
       {fields.includes('otherExpenseType') && <Field label="Expense type"><Combobox value={otherType} onChange={(value) => setOtherType(value ?? '')} options={otherTypes.map((item) => ({ value: item.name, label: item.name }))} placeholder="Select type" /></Field>}
@@ -204,16 +201,9 @@ export function PaymentEntry() {
       {mode === 'online' && <><Field label="UPI ID"><Input value={vpa} onChange={(e) => setVpa(e.target.value)} autoCapitalize="none" required /></Field><Field label="Payee name"><Input value={payeeName} onChange={(e) => setPayeeName(e.target.value)} /></Field></>}
       <div className="grid grid-cols-2 gap-3"><Field label="Amount"><Input type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required /></Field><Field label="Date"><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} required /></Field></div>
       <Field label="Note"><Input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
-      {params.get('upi') === '1' && isNative() && <><Button type="button" variant="outline" className="w-full" onClick={async () => { try { setVpa(await scanPayeeVpa()); setCameraDenied(false); toast.success('UPI ID read from QR. Verify before paying.') } catch (error) { if (error instanceof CameraPermissionDeniedError) setCameraDenied(true); else toast.error(error instanceof Error ? error.message : 'QR scan failed.') } }}><QrCode className="size-4"/>Scan UPI QR</Button>{cameraDenied && <div className="space-y-2"><p className="text-sm text-destructive">Camera permission was denied. Enable Camera for this app in system settings, or enter the UPI ID manually.</p><Button type="button" variant="outline" onClick={() => void openCameraSettings().catch(() => toast.error('Could not open app settings.'))}>Open app settings</Button></div>}</>}
-      {worker && <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs"><p>Confirmed balance: {money(currentBalance ?? 0)}</p><p>Provisional payments not deducted: {money(provisionalTotal)}</p>{provisionalTotal > 0 && <p className="mt-1 font-medium">Check pending payments before sending another payment.</p>}</div>}
+      {worker && <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs"><p>Confirmed balance: <MoneyText value={currentBalance ?? 0} kind="balance" /></p><p>Provisional payments not deducted: <MoneyText value={provisionalTotal} kind="paid" /></p>{provisionalTotal > 0 && <p className="mt-1 font-medium">Check pending payments before sending another payment.</p>}</div>}
       {mode === 'online' && manualAppReturned && isAndroid() && <Button type="button" variant="outline" className="w-full" onClick={continueToPaymentConfirmation}>Confirm payment outcome (Pending / Success / Failed)</Button>}
     </div>
-    <Dialog open={upiPickerOpen} onOpenChange={setUpiPickerOpen}>
-      <DialogContent>
-        <DialogHeader><DialogTitle>Choose a UPI app</DialogTitle><DialogDescription>We will copy the UPI ID, then open your chosen app. Enter the amount there and verify the outcome when you return.</DialogDescription></DialogHeader>
-        {upiApps.length ? upiApps.map((app) => <Button key={app.packageName} type="button" variant="outline" disabled={saving} onClick={() => void openManualUpiApp(app.packageName)}>{app.name}</Button>) : <p className="text-sm text-muted-foreground">No installed UPI apps found. Install a UPI app to pay from this device.</p>}
-      </DialogContent>
-    </Dialog>
     <Dialog open={cashConfirmationOpen} onOpenChange={setCashConfirmationOpen}>
       <DialogContent>
         <DialogHeader>
@@ -225,10 +215,10 @@ export function PaymentEntry() {
           {worker && <p><span className="text-muted-foreground">Worker:</span> {worker.name}</p>}
           {buildingId && <p><span className="text-muted-foreground">Building:</span> {buildingName(buildings.find((building) => building.id === buildingId), ownersById)}</p>}
           {moldId && <p><span className="text-muted-foreground">Floor:</span> {molds.find((mold) => mold.id === moldId)?.floorName}</p>}
-          {ownerSplitMode && ownerAllocations.map((allocation) => <p key={allocation.moldId}><span className="text-muted-foreground">{buildingName(buildings.find((building) => building.id === allocation.buildingId), ownersById)} · {molds.find((mold) => mold.id === allocation.moldId)?.floorName}:</span> {money(allocation.amount)}</p>)}
-          {ownerSplitMode && ownerAllocationRemainder > 0 && <p><span className="text-muted-foreground">Explicit advance:</span> {money(ownerAllocationRemainder)}</p>}
+          {ownerSplitMode && ownerAllocations.map((allocation) => <p key={allocation.moldId}><span className="text-muted-foreground">{buildingName(buildings.find((building) => building.id === allocation.buildingId), ownersById)} · {molds.find((mold) => mold.id === allocation.moldId)?.floorName}:</span> <MoneyText value={allocation.amount} kind="received" /></p>)}
+          {ownerSplitMode && ownerAllocationRemainder > 0 && <p><span className="text-muted-foreground">Explicit advance:</span> <MoneyText value={ownerAllocationRemainder} kind="received" /></p>}
           {/* no-op: retain confirmation summary context while split flow review is in progress */}
-          <p><span className="text-muted-foreground">Amount:</span> {money(Number(amount))}</p>
+          <p><span className="text-muted-foreground">Amount:</span> <MoneyText value={Number(amount)} kind={category === 'OwnerReceipt' ? 'received' : 'paid'} /></p>
           <p><span className="text-muted-foreground">Date:</span> {date}</p>
           {note.trim() && <p><span className="text-muted-foreground">Note:</span> {note.trim()}</p>}
         </div>

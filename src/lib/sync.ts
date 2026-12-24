@@ -324,7 +324,7 @@ export async function syncConstruction(raw: RawTxn[]): Promise<Omit<SyncResult, 
   let flagged = 0
   let updated = 0
   let carried = 0
-  const [existingRows, deletedIds] = await Promise.all([getFinanceTransactions(), getDeletedFinanceTransactionIds()])
+  const [existingRows, deletedIds] = await Promise.all([getFinanceTransactions(), getDeletedFinanceTransactionIds(raw.map((row) => row.id))])
   const incomingIds = new Set(raw.map((r) => r.id))
   const existingById = new Map(existingRows.map((row) => [row.id, row]))
   const writes: SyncedTransaction[] = []

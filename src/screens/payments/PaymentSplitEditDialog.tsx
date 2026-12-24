@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Input } from '@/components/ui/input'
 import { Field } from '@/components/Field'
 import { money } from '@/lib/format'
+import { MoneyText } from '@/components/MoneyText'
 import { clampSplitPrefill } from '@/lib/paymentSplit'
 import { moldOutstanding } from '@/lib/compute/profit'
 import { allocateOwnerPaymentSplits } from '@/lib/repo'
@@ -72,7 +73,7 @@ export function PaymentSplitEditDialog({
     <Dialog open={!!source} onOpenChange={(open) => { if (!open && !saving) onClose() }}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto">
         <DialogHeader><DialogTitle>Edit owner payment split</DialogTitle></DialogHeader>
-        <p className="text-sm text-muted-foreground">Original payment: {money(source?.amount ?? 0)} · Allocations: {money(total)} · Remaining: {money(remainder)}</p>
+        <p className="text-sm text-muted-foreground">Original payment: <MoneyText value={source?.amount ?? 0} kind="received" /> · Allocations: <MoneyText value={total} kind="received" /> · Remaining: <MoneyText value={remainder} kind="outstanding" /></p>
         {allocations.map((allocation, index) => {
           const prior = children.find((child) => child.moldId === allocation.moldId)
           const mold = molds.find((item) => item.id === allocation.moldId)
@@ -88,11 +89,11 @@ export function PaymentSplitEditDialog({
               }} placeholder="Floor" /></Field>
             </div>
             <div className="grid grid-cols-[1fr_auto] items-end gap-2"><Field label="Amount"><Input type="number" min="0" max={outstanding} step="0.01" value={allocation.amount || ''} onChange={(event) => setAllocations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, amount: Number(event.target.value) || 0 } : item))} /></Field><Button type="button" variant="ghost" onClick={() => setAllocations((current) => current.filter((_, itemIndex) => itemIndex !== index))}>Remove</Button></div>
-            <p className="text-xs text-muted-foreground">Floor outstanding: {money(outstanding)}</p>
+            <p className="text-xs text-muted-foreground">Floor outstanding: <MoneyText value={outstanding} kind="outstanding" /></p>
           </div>
         })}
         <Button type="button" variant="outline" onClick={() => setAllocations((current) => [...current, { buildingId: '', moldId: '', amount: 0 }])}>Add floor</Button>
-        {remainder > 0 && <label className="flex items-start gap-2 rounded-lg border p-3 text-xs"><input type="checkbox" checked={explicitAdvance} onChange={(event) => setExplicitAdvance(event.target.checked)} /><span>Record {money(remainder)} as an explicit unassigned advance.</span></label>}
+        {remainder > 0 && <label className="flex items-start gap-2 rounded-lg border p-3 text-xs"><input type="checkbox" checked={explicitAdvance} onChange={(event) => setExplicitAdvance(event.target.checked)} /><span>Record <MoneyText value={remainder} kind="received" /> as an explicit unassigned advance.</span></label>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button type="button" disabled={!canSave || saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save split'}</Button></DialogFooter>
       </DialogContent>

@@ -78,8 +78,8 @@ export function OwnerDetail() {
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
-          <Stat label="Outstanding" amount={totalOutstanding} />
-          <Stat label="Received" amount={totalReceived} />
+          <Stat label="Outstanding" amount={totalOutstanding} kind="outstanding" />
+          <Stat label="Received" amount={totalReceived} kind="received" />
         </div>
 
         {owner.notes && (
@@ -106,7 +106,7 @@ export function OwnerDetail() {
                         <StatusPill status={b.status} kind="building" />
                       </div>
                     </div>
-                    {due > 0 && <MoneyText value={due} className="text-sm" />}
+                    {due > 0 && <MoneyText value={due} kind="outstanding" className="text-sm" />}
                   </Link>
                 )
               })}

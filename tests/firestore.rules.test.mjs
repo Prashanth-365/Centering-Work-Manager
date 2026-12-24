@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { after, before, describe, it } from 'node:test'
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing'
-import { collection, doc, getDoc, getDocs, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore'
+import { collection, doc, documentId, getDoc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore'
 
 const projectId = 'cwm-rules-test'
 let testEnv
@@ -26,9 +26,14 @@ before(async () => {
     await setDoc(doc(db, 'accountMembers/acct-b_admin-b'), { accountId: 'acct-b', uid: 'admin-b', role: 'admin', active: true })
     await setDoc(doc(db, 'accountMembers/acct-paused_admin-paused'), { accountId: 'acct-paused', uid: 'admin-paused', role: 'admin', active: true })
     await setDoc(doc(db, 'accountMembers/acct-paused_worker-paused'), { accountId: 'acct-paused', uid: 'worker-paused', role: 'worker', active: true })
-    await setDoc(doc(db, 'accounts/acct-a/buildings/building-a'), { accountId: 'acct-a', location: 'A' })
-    await setDoc(doc(db, 'accounts/acct-b/buildings/building-b'), { accountId: 'acct-b', location: 'B' })
-    await setDoc(doc(db, 'accounts/acct-paused/buildings/building-paused'), { accountId: 'acct-paused', location: 'Paused' })
+    await setDoc(doc(db, 'accounts/acct-a/buildings/building-a'), { accountId: 'acct-a', deletedAt: null, location: 'A' })
+    await setDoc(doc(db, 'accounts/acct-b/buildings/building-b'), { accountId: 'acct-b', deletedAt: null, location: 'B' })
+    await setDoc(doc(db, 'accounts/acct-paused/buildings/building-paused'), { accountId: 'acct-paused', deletedAt: null, location: 'Paused' })
+    await setDoc(doc(db, 'accounts/acct-a/syncedTransactions/seed-a'), { accountId: 'acct-a', deletedAt: null, assignmentStatus: 'unassigned', status: 'confirmed', amount: 100 })
+    await setDoc(doc(db, 'accounts/acct-a/syncedTransactions/deleted-seed'), { accountId: 'acct-a', deletedAt: new Date('2026-03-11T00:00:00Z'), assignmentStatus: 'unassigned', status: 'confirmed', amount: 50 })
+    await setDoc(doc(db, 'accounts/acct-b/syncedTransactions/seed-b'), { accountId: 'acct-b', deletedAt: null, assignmentStatus: 'assigned', status: 'confirmed', amount: 200 })
+    await setDoc(doc(db, 'accounts/acct-a/categoryMap/category-a'), { accountId: 'acct-a', deletedAt: null, sourceName: 'Wages' })
+    await setDoc(doc(db, 'accounts/acct-b/categoryMap/category-b'), { accountId: 'acct-b', deletedAt: null, sourceName: 'Private' })
     await setDoc(doc(db, 'accounts/acct-a/attendanceSubmissions/pending-a'), { accountId: 'acct-a', status: 'pending' })
     await setDoc(doc(db, 'attendanceBlocks/acct-a_worker-a_2026-01-01_1'), { accountId: 'acct-a', workerId: 'worker-a', date: '2026-01-01', block: 1 })
     await setDoc(doc(db, 'phoneIndex/%2B10000000000'), { accountId: 'acct-a', active: true })
@@ -50,6 +55,51 @@ after(async () => {
 })
 
 describe('Firestore tenant and role boundaries', () => {
+  it('returns saved cash and online-success payments in the ordered Completed query and omits provisional until confirmed', async () => {
+    const db = testEnv.authenticatedContext('admin-a').firestore()
+    const collectionRef = collection(db, 'accounts/acct-a/syncedTransactions')
+    const savePayment = async (id, source, status, amount) => setDoc(doc(collectionRef, id), {
+      accountId: 'acct-a', createdBy: 'admin-a', updatedBy: 'admin-a', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      deletedAt: null, deletedBy: null, assignmentStatus: 'assigned', source, status, amount, direction: 'debit', date: '2026-03-10',
+    })
+    await savePayment('cash-payment', 'manualCash', 'confirmed', 101)
+    await savePayment('online-success', 'upiInApp', 'confirmed', 202)
+    await savePayment('online-provisional', 'upiInApp', 'provisional', 303)
+
+    const completedQuery = query(collectionRef, where('accountId', '==', 'acct-a'), where('deletedAt', '==', null), where('assignmentStatus', '==', 'assigned'), orderBy('date', 'desc'), orderBy('createdAt', 'desc'), limit(30))
+    const completed = async () => (await getDocs(completedQuery)).docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() })).filter((row) => (row.status == null || row.status === 'confirmed') && row.splitRole !== 'source' && !row.mergedBankTxnId)
+    assert.deepEqual((await completed()).map((row) => row.id).sort(), ['cash-payment', 'online-success'])
+
+    await updateDoc(doc(collectionRef, 'online-provisional'), { status: 'confirmed', updatedBy: 'admin-a', updatedAt: serverTimestamp() })
+    assert.deepEqual((await completed()).map((row) => row.id).sort(), ['cash-payment', 'online-provisional', 'online-success'])
+  })
+
+  it('allows admin reads only within the account path and audited same-account syncedTransactions batch creates, but denies cross-account writes', async () => {
+    const db = testEnv.authenticatedContext('admin-a').firestore()
+    const scopedTransactions = query(collection(db, 'accounts/acct-a/syncedTransactions'), where('accountId', '==', 'acct-a'), where('deletedAt', '==', null))
+    const scopedCategories = query(collection(db, 'accounts/acct-a/categoryMap'), where('accountId', '==', 'acct-a'), where('deletedAt', '==', null))
+    await assertSucceeds(getDocs(scopedTransactions))
+    await assertSucceeds(getDocs(scopedCategories))
+
+    const tombstones = query(collection(db, 'accounts/acct-a/syncedTransactions'), where('accountId', '==', 'acct-a'), where(documentId(), 'in', ['deleted-seed', 'missing-id']))
+    const tombstoneResults = await assertSucceeds(getDocs(tombstones))
+    assert.deepEqual(tombstoneResults.docs.map((snapshot) => snapshot.id), ['deleted-seed'])
+
+    const batch = writeBatch(db)
+    batch.set(doc(db, 'accounts/acct-a/syncedTransactions/import-scoped'), {
+      accountId: 'acct-a', createdBy: 'admin-a', updatedBy: 'admin-a', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      deletedAt: null, deletedBy: null, amount: 300, assignmentStatus: 'unassigned', status: 'confirmed',
+    })
+    await assertSucceeds(batch.commit())
+
+    const crossAccountBatch = writeBatch(db)
+    crossAccountBatch.set(doc(db, 'accounts/acct-b/syncedTransactions/import-cross-account'), {
+      accountId: 'acct-b', createdBy: 'admin-a', updatedBy: 'admin-a', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      deletedAt: null, deletedBy: null, amount: 400,
+    })
+    await assertFails(crossAccountBatch.commit())
+  })
+
   it('allows audited admin import batches and rejects non-admin, cross-account, and tombstone overwrites', async () => {
     function importBatch(uid, accountId) {
       const db = testEnv.authenticatedContext(uid).firestore()
@@ -64,8 +114,8 @@ describe('Firestore tenant and role boundaries', () => {
     }
     await assertSucceeds(importBatch('admin-a', 'acct-a'))
     const db = testEnv.authenticatedContext('admin-a').firestore()
-    for (const name of ['settings', 'categoryMap', 'transactionAliases', 'buildings', 'owners', 'workers', 'molds', 'attendance', 'syncedTransactions']) {
-      await assertSucceeds(getDocs(collection(db, `accounts/acct-a/${name}`)))
+    for (const name of ['categoryMap', 'transactionAliases', 'buildings', 'owners', 'workers', 'molds', 'attendance', 'syncedTransactions']) {
+      await assertSucceeds(getDocs(query(collection(db, `accounts/acct-a/${name}`), where('accountId', '==', 'acct-a'), where('deletedAt', '==', null))))
     }
     const ref = doc(db, 'accounts/acct-a/syncedTransactions/import-first')
     await assertSucceeds(updateDoc(ref, { amount: 200, updatedBy: 'admin-a', updatedAt: serverTimestamp() }))

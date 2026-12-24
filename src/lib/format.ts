@@ -4,10 +4,14 @@ const inr = new Intl.NumberFormat('en-IN', {
   maximumFractionDigits: 0,
 })
 
-export function moneyTone(value: number | null | undefined): string {
-  return value == null || !Number.isFinite(value) || value === 0
-    ? 'text-foreground'
-    : value > 0 ? 'text-success' : 'text-destructive'
+export type MoneyKind = 'received' | 'paid' | 'outstanding' | 'profit' | 'balance' | 'neutral'
+
+export function moneyTone(value: number | null | undefined, kind: MoneyKind = 'neutral'): string {
+  if (value == null || !Number.isFinite(value) || value === 0 || kind === 'neutral') return 'text-muted-foreground'
+  if (kind === 'received') return 'text-success'
+  if (kind === 'balance' && value < 0) return 'text-success'
+  if (kind === 'profit' && value > 0) return 'text-success'
+  return 'text-destructive'
 }
 
 const inrDec = new Intl.NumberFormat('en-IN', {

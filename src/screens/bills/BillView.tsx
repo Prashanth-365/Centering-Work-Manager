@@ -469,22 +469,22 @@ function FloorSheet({
       </div>
 
       <div className="border-t-2 border-foreground pt-1 text-[13.5px]">
-        <Row label={`Area amount — ${t.sqft} sqft × ${money(bill.rate)}`} value={money(t.areaAmount, true)} />
+        <Row label={`Area amount — ${t.sqft} sqft × ${money(bill.rate)}`} value={<MoneyText value={t.areaAmount} decimals kind="outstanding" />} />
         {bill.extras
           .filter((x) => x.name && extraAmount(x) > 0)
           .map((x, i) => (
-            <Row key={i} label={`${x.name} — ${x.qty || 0} × ${money(Number(x.rate) || 0)}`} value={money(extraAmount(x), true)} />
+            <Row key={i} label={`${x.name} — ${x.qty || 0} × ${money(Number(x.rate) || 0)}`} value={<MoneyText value={extraAmount(x)} decimals kind="outstanding" />} />
           ))}
         <div className="mt-1.5 flex items-baseline justify-between gap-3 border-t-4 border-double border-foreground px-1.5 pt-2.5 text-lg font-extrabold text-primary">
           <span>TOTAL</span>
-          <MoneyText value={t.total} decimals className="whitespace-nowrap" />
+        <MoneyText value={t.total} decimals kind="outstanding" className="whitespace-nowrap" />
         </div>
         {t.advance > 0 && (
           <>
-            <Row label="Less: advance received" value={<MoneyText value={-t.advance} decimals />} />
-            <div className="flex items-baseline justify-between gap-3 px-1.5 py-1 text-base font-bold text-success">
+            <Row label="Less: advance received" value={<MoneyText value={-t.advance} decimals kind="received" />} />
+            <div className="flex items-baseline justify-between gap-3 px-1.5 py-1 text-base font-bold">
               <span>BALANCE DUE</span>
-              <MoneyText value={t.balance} decimals className="whitespace-nowrap" />
+              <MoneyText value={t.balance} decimals kind="outstanding" className="whitespace-nowrap" />
             </div>
           </>
         )}
@@ -668,15 +668,15 @@ function floorPdfSheet(building: Building, owner: Owner | undefined, name: strin
     total: areaDisplay(sectionTotal(s), u),
   })
   const summary: BillPdfSheet['summary'] = [
-    { label: `Area amount — ${t.sqft} sqft × ${money(bill.rate)}`, value: money(t.areaAmount, true) },
+    { label: `Area amount — ${t.sqft} sqft × ${money(bill.rate)}`, value: money(t.areaAmount, true), tone: 'danger' },
     ...bill.extras
       .filter((x) => x.name && extraAmount(x) > 0)
-      .map((x) => ({ label: `${x.name} — ${x.qty || 0} × ${money(Number(x.rate) || 0)}`, value: money(extraAmount(x), true) })),
-    { label: 'TOTAL', value: money(t.total, true), strong: true, tone: 'primary' as const },
+      .map((x) => ({ label: `${x.name} — ${x.qty || 0} × ${money(Number(x.rate) || 0)}`, value: money(extraAmount(x), true), tone: 'danger' as const })),
+    { label: 'TOTAL', value: money(t.total, true), strong: true, tone: 'danger' as const },
   ]
   if (t.advance > 0) {
-    summary.push({ label: 'Less: advance received', value: `− ${money(t.advance, true)}`, tone: 'danger' })
-    summary.push({ label: 'BALANCE DUE', value: money(t.balance, true), strong: true, tone: 'success' })
+    summary.push({ label: 'Less: advance received', value: `− ${money(t.advance, true)}`, tone: 'success' })
+    summary.push({ label: 'BALANCE DUE', value: money(t.balance, true), strong: true, tone: 'danger' })
   }
   return {
     title: `${name} — ${mold.floorName}`,
@@ -708,11 +708,11 @@ function consolidatedPdfSheet(name: string, billed: Mold[], fontSize = 13, rowPa
     ]
   })
   const summary: BillPdfSheet['summary'] = [
-    { label: `${name} — Grand Total`, value: money(grand, true), strong: true, tone: 'primary' as const },
+    { label: `${name} — Grand Total`, value: money(grand, true), strong: true, tone: 'danger' as const },
   ]
   if (grandAdvance > 0) {
-    summary.push({ label: 'Less: total advance received', value: `− ${money(grandAdvance, true)}`, tone: 'danger' })
-    summary.push({ label: 'Net Balance Due', value: money(grand - grandAdvance, true), strong: true, tone: 'success' })
+    summary.push({ label: 'Less: total advance received', value: `− ${money(grandAdvance, true)}`, tone: 'success' })
+    summary.push({ label: 'Net Balance Due', value: money(grand - grandAdvance, true), strong: true, tone: 'danger' })
   }
   return {
     title: `${name} — Bill Summary`,
@@ -1022,10 +1022,10 @@ export function BuildingBillView() {
                             <tr key={m.id}>
                               <td className="!text-left font-medium">{m.floorName}</td>
                               <td className="tabular">{areaDisplay(t.sqft, m.bill!.unit)}</td>
-                              <td className="tabular">{money(t.areaAmount, true)}</td>
-                              <td className="tabular">{money(t.extrasAmount, true)}</td>
-                              <td className="tabular">{t.advance > 0 ? money(t.advance, true) : '—'}</td>
-                              <td className="tabular font-semibold">{money(t.total, true)}</td>
+                              <td className="tabular"><MoneyText value={t.areaAmount} decimals kind="outstanding" /></td>
+                              <td className="tabular"><MoneyText value={t.extrasAmount} decimals kind="outstanding" /></td>
+                              <td className="tabular">{t.advance > 0 ? <MoneyText value={t.advance} decimals kind="received" /> : '—'}</td>
+                              <td className="tabular font-semibold"><MoneyText value={t.total} decimals kind="outstanding" /></td>
                             </tr>
                           )
                         })}
@@ -1034,17 +1034,17 @@ export function BuildingBillView() {
                     <div className="mt-4 border-t-4 border-double border-foreground pt-3 text-[13.5px]">
                       <div className="flex items-baseline justify-between gap-3 px-1.5 py-2 text-lg font-extrabold text-primary">
                         <span>Grand Total</span>
-                        <span className="tabular whitespace-nowrap">{money(grand, true)}</span>
+                        <MoneyText value={grand} decimals kind="outstanding" className="whitespace-nowrap" />
                       </div>
                       {grandAdvance > 0 && (
                         <>
-                          <div className="flex items-baseline justify-between gap-3 px-1.5 py-2 text-destructive">
+                          <div className="flex items-baseline justify-between gap-3 px-1.5 py-2">
                             <span>Less: Total Advance</span>
-                            <span className="tabular whitespace-nowrap">− {money(grandAdvance, true)}</span>
+                            <MoneyText value={-grandAdvance} signed kind="received" decimals className="whitespace-nowrap" />
                           </div>
-                          <div className="mt-2 flex items-baseline justify-between gap-3 border-t border-foreground px-1.5 py-2 text-base font-bold text-success">
+                          <div className="mt-2 flex items-baseline justify-between gap-3 border-t border-foreground px-1.5 py-2 text-base font-bold">
                             <span>Net Balance Due</span>
-                            <span className="tabular whitespace-nowrap">{money(grand - grandAdvance, true)}</span>
+                            <MoneyText value={grand - grandAdvance} kind="outstanding" decimals className="whitespace-nowrap" />
                           </div>
                         </>
                       )}

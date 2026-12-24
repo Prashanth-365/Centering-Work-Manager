@@ -154,9 +154,9 @@ export function Weekly() {
         </div>
 
         <div className="grid grid-cols-3 gap-2.5">
-          <Stat label="Wage + food" amount={totals.total} />
-          <Stat label="Paid" amount={totals.paid} />
-          <Stat label="Balance" amount={totals.finalBalance} />
+          <Stat label="Wage + food" amount={totals.total} kind="paid" />
+          <Stat label="Paid" amount={totals.paid} kind="paid" />
+          <Stat label="Balance" amount={totals.finalBalance} kind="balance" />
         </div>
 
         <label className="flex cursor-pointer items-center justify-between rounded-lg bg-muted/60 px-3 py-2 text-sm">
@@ -446,12 +446,12 @@ function WeeklyTable({
               </td>
             ))}
             <td className="px-2 py-2 font-semibold">{days(r.totalDays)}</td>
-            <td className={cn('px-2 py-2', moneyTone(r.totalWage))}>{Math.round(r.totalWage)}</td>
-            <td className={cn('px-2 py-2', moneyTone(r.food))}>{Math.round(r.food)}</td>
-            <td className={cn('px-2 py-2 font-semibold', moneyTone(r.total))}>{Math.round(r.total)}</td>
-            <td className={cn('px-2 py-2', moneyTone(r.paid))}>{Math.round(r.paid)}</td>
-            <td className={cn('px-2 py-2', moneyTone(r.previousBalance))}>{Math.round(r.previousBalance)}</td>
-            <td className={cn('px-3 py-2 font-bold', moneyTone(r.finalBalance))}>
+            <td className={cn('px-2 py-2', moneyTone(r.totalWage, 'paid'))}>{Math.round(r.totalWage)}</td>
+            <td className={cn('px-2 py-2', moneyTone(r.food, 'paid'))}>{Math.round(r.food)}</td>
+            <td className={cn('px-2 py-2 font-semibold', moneyTone(r.total, 'paid'))}>{Math.round(r.total)}</td>
+            <td className={cn('px-2 py-2', moneyTone(r.paid, 'paid'))}>{Math.round(r.paid)}</td>
+            <td className={cn('px-2 py-2', moneyTone(r.previousBalance, 'balance'))}>{Math.round(r.previousBalance)}</td>
+            <td className={cn('px-3 py-2 font-bold', moneyTone(r.finalBalance, 'balance'))}>
               {Math.round(r.finalBalance)}
             </td>
           </tr>
@@ -464,12 +464,12 @@ function WeeklyTable({
             <td key={i} className="px-2 py-2" />
           ))}
           <td className="px-2 py-2">{days(totals.totalDays)}</td>
-          <td className={cn('px-2 py-2', moneyTone(totals.totalWage))}>{Math.round(totals.totalWage)}</td>
-          <td className={cn('px-2 py-2', moneyTone(totals.food))}>{Math.round(totals.food)}</td>
-          <td className={cn('px-2 py-2', moneyTone(totals.total))}>{Math.round(totals.total)}</td>
-          <td className={cn('px-2 py-2', moneyTone(totals.paid))}>{Math.round(totals.paid)}</td>
-          <td className={cn('px-2 py-2', moneyTone(totals.previousBalance))}>{Math.round(totals.previousBalance)}</td>
-          <td className={cn('px-3 py-2', moneyTone(totals.finalBalance))}>{Math.round(totals.finalBalance)}</td>
+          <td className={cn('px-2 py-2', moneyTone(totals.totalWage, 'paid'))}>{Math.round(totals.totalWage)}</td>
+          <td className={cn('px-2 py-2', moneyTone(totals.food, 'paid'))}>{Math.round(totals.food)}</td>
+          <td className={cn('px-2 py-2', moneyTone(totals.total, 'paid'))}>{Math.round(totals.total)}</td>
+          <td className={cn('px-2 py-2', moneyTone(totals.paid, 'paid'))}>{Math.round(totals.paid)}</td>
+          <td className={cn('px-2 py-2', moneyTone(totals.previousBalance, 'balance'))}>{Math.round(totals.previousBalance)}</td>
+          <td className={cn('px-3 py-2', moneyTone(totals.finalBalance, 'balance'))}>{Math.round(totals.finalBalance)}</td>
         </tr>
       </tfoot>
     </table>
