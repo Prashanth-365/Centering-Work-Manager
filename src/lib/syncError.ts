@@ -29,7 +29,7 @@ export async function withSyncStage<T>(stage: string, operation: () => Promise<T
     return await operation()
   } catch (error) {
     if (error && typeof error === 'object') {
-      Object.assign(error, { syncStage: stage })
+      if (!('syncStage' in error)) Object.assign(error, { syncStage: stage })
       throw error
     }
     const wrapped = new Error(String(error)) as Error & { syncStage: string }

@@ -17,6 +17,14 @@ describe('sync error diagnostics', () => {
     expect(describeSyncError(firestoreError).code).toBe('permission-denied')
   })
 
+  it('preserves the innermost stage when an error passes through outer stages', async () => {
+    const firestoreError = Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' })
+    await expect(withSyncStage('reconciliation.read-context', () =>
+      withSyncStage('reconciliation.read-aliases', async () => { throw firestoreError }),
+    )).rejects.toBe(firestoreError)
+    expect(describeSyncError(firestoreError).stage).toBe('reconciliation.read-aliases')
+  })
+
   it('identifies unauthenticated, App Check, failed precondition, and bad file failures', () => {
     expect(describeSyncError(Object.assign(new Error('expired'), { code: 'unauthenticated' })).userMessage).toContain('sign-in')
     expect(describeSyncError(new Error('App Check token rejected')).userMessage).toContain('App Check')
