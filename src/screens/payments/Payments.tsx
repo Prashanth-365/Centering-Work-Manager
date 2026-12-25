@@ -369,7 +369,9 @@ export function Payments() {
 
           <TabsContent value="completed" className="space-y-3">
             <Button className="w-full" variant="outline" disabled={reconciling} onClick={() => void runReconciliation()}>{reconciling ? 'Reconciling…' : 'Reconcile imported transactions'}</Button>
-                {assigned.length === 0 && !assignedLoading ? (
+                {assigned.length === 0 && assignedPage.error ? (
+                  <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"><p>Could not load completed payments. The saved data has not been confirmed as empty.</p><Button variant="outline" size="sm" className="mt-2" onClick={assignedPage.retry}>Retry</Button></div>
+                ) : assigned.length === 0 && !assignedLoading ? (
               <EmptyState icon={Inbox} title="No assigned payments yet" />
             ) : (
               <>
@@ -410,7 +412,7 @@ export function Payments() {
                 </div>
                 {selectionMode && <div className="sticky top-2 z-10 flex items-center justify-between rounded-xl border bg-card p-3 shadow-card"><span className="text-sm font-medium">{selectedIds.length} selected</span><div className="flex gap-2"><Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>Cancel</Button><Button variant="destructive" size="sm" onClick={() => setBulkDeleteOpen(true)}>Delete selected</Button></div></div>}
                 {assignedLoading && assigned.length === 0 && <p className="py-4 text-center text-sm text-muted-foreground">Loading assigned payments…</p>}
-                {assignedPage.error && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"><p>Could not load more payments.</p><Button variant="outline" size="sm" className="mt-2" onClick={assignedPage.retry}>Retry</Button></div>}
+                {assignedPage.error && assigned.length > 0 && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"><p>Could not load more completed payments.</p><Button variant="outline" size="sm" className="mt-2" onClick={assignedPage.retry}>Retry</Button></div>}
 
                 {!subcategoryQuerySupported ? <EmptyState icon={Inbox} title="Owner has too many buildings to filter at once" description="Choose a building from Advanced filters instead." /> : filteredAssigned.length === 0 ? (
                   <EmptyState icon={Inbox} title="No matches" description="Try adjusting the date range or categories." />

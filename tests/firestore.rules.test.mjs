@@ -66,7 +66,7 @@ describe('Firestore tenant and role boundaries', () => {
     await savePayment('online-success', 'upiInApp', 'confirmed', 202)
     await savePayment('online-provisional', 'upiInApp', 'provisional', 303)
 
-    const completedQuery = query(collectionRef, where('accountId', '==', 'acct-a'), where('deletedAt', '==', null), where('assignmentStatus', '==', 'assigned'), orderBy('date', 'desc'), orderBy('createdAt', 'desc'), limit(30))
+    const completedQuery = query(collectionRef, where('accountId', '==', 'acct-a'), where('deletedAt', '==', null), where('assignmentStatus', '==', 'assigned'), orderBy('date', 'desc'), orderBy('createdAt', 'desc'), orderBy(documentId()), limit(30))
     const completed = async () => (await getDocs(completedQuery)).docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() })).filter((row) => (row.status == null || row.status === 'confirmed') && row.splitRole !== 'source' && !row.mergedBankTxnId)
     assert.deepEqual((await completed()).map((row) => row.id).sort(), ['cash-payment', 'online-success'])
 

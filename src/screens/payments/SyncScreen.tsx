@@ -20,7 +20,7 @@ export function SyncScreen() {
   const [busy, setBusy] = React.useState(false)
   const [result, setResult] = React.useState<SyncResult>()
   const [error, setError] = React.useState('')
-  const [diagnostic, setDiagnostic] = React.useState<{ code?: string; message: string }>()
+  const [diagnostic, setDiagnostic] = React.useState<{ code?: string; stage?: string; message: string }>()
   const inputRef = React.useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
 
@@ -36,8 +36,8 @@ export function SyncScreen() {
     } catch (e) {
       const details = describeSyncError(e)
       setError(details.userMessage)
-      setDiagnostic({ code: details.code, message: details.message })
-      console.error('[sync] request failed', { code: details.code ?? 'unknown', message: details.message })
+      setDiagnostic({ code: details.code, stage: details.stage, message: details.message })
+      console.error('[sync] request failed', { stage: details.stage ?? 'preflight-or-file', code: details.code ?? 'unknown', message: details.message })
     } finally {
       setBusy(false)
     }
@@ -104,7 +104,7 @@ export function SyncScreen() {
         {error && (
           <div className="flex items-start gap-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
             <TriangleAlert className="size-5 shrink-0" />
-            <div><p>{error}</p>{diagnostic && <details className="mt-2 text-xs"><summary>Sync diagnostic: {diagnostic.code ?? 'no Firebase code'}</summary><pre className="mt-1 whitespace-pre-wrap break-words">{diagnostic.message}</pre></details>}</div>
+            <div><p>{error}</p>{diagnostic && <details className="mt-2 text-xs"><summary>Sync diagnostic: {diagnostic.stage ? `${diagnostic.stage} · ` : ''}${diagnostic.code ?? 'no Firebase code'}</summary><pre className="mt-1 whitespace-pre-wrap break-words">{diagnostic.message}</pre></details>}</div>
           </div>
         )}
 

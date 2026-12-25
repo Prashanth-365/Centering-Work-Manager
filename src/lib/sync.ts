@@ -22,6 +22,7 @@ import { getCategoryMap, getDeletedFinanceTransactionIds, getFinanceCategoryMap,
 import { splitAssignedTotal } from './paymentSplit'
 import type { SubCategory, SyncedTransaction, TxnDirection } from './types'
 import { reconcileImportedRows } from './financeReconciliation'
+import { withSyncStage } from './syncError'
 import { getActiveAccountId, getActiveUid } from './accountContext'
 import { auth } from './firebase'
 
@@ -324,7 +325,10 @@ export async function syncConstruction(raw: RawTxn[]): Promise<Omit<SyncResult, 
   let flagged = 0
   let updated = 0
   let carried = 0
-  const [existingRows, deletedIds] = await Promise.all([getFinanceTransactions(), getDeletedFinanceTransactionIds(raw.map((row) => row.id))])
+  const [existingRows, deletedIds] = await Promise.all([
+    withSyncStage('transactions.read-existing', () => getFinanceTransactions()),
+    withSyncStage('transactions.read-tombstones', () => getDeletedFinanceTransactionIds(raw.map((row) => row.id))),
+  ])
   const incomingIds = new Set(raw.map((r) => r.id))
   const existingById = new Map(existingRows.map((row) => [row.id, row]))
   const writes: SyncedTransaction[] = []
@@ -378,10 +382,10 @@ export async function syncConstruction(raw: RawTxn[]): Promise<Omit<SyncResult, 
     writes.push(row)
     updated += 1
   }
-  const context = await getFinanceReconciliationData()
+  const context = await withSyncStage('reconciliation.read-context', () => getFinanceReconciliationData())
   // Reconciliation merges imported rows with existing records and preserves local override properties.
   const reconciled = reconcileImportedRows(writes, context.transactions, context)
-  await upsertFinanceTransactions(reconciled.rows, retireFingerprints, reconciled.retiredIds)
+  await withSyncStage('transactions.write-import', () => upsertFinanceTransactions(reconciled.rows, retireFingerprints, reconciled.retiredIds))
   return { totalTagged: raw.length, added, flagged, updated, carried }
 }
 
@@ -409,12 +413,12 @@ async function resolveTypes(raw: RawTxn[]): Promise<string[]> {
     if (categoryName) {
       let mapped = resolved.get(categoryName)
       if (!mapped) {
-        mapped = await getFinanceCategoryMap(categoryName)
+          mapped = await withSyncStage('category-map.read-finance', () => getFinanceCategoryMap(categoryName))
         if (!mapped) {
           const categoryGuess = autoMatchSubCategory(categoryName)
           if (categoryGuess !== 'OtherExpense' || !leafName) {
             mapped = categoryGuess
-            await setFinanceCategoryMap(categoryName, mapped)
+            await withSyncStage('category-map.write-finance', () => setFinanceCategoryMap(categoryName, mapped))
             if (categoryGuess === 'OtherExpense' && !(normalizeCategoryName(categoryName) in DEFAULT_MATCH_KEYS)) unmatched.push(categoryName)
           }
         }
@@ -428,10 +432,10 @@ async function resolveTypes(raw: RawTxn[]): Promise<string[]> {
     if (leafName) {
       let mapped = resolved.get(leafName)
       if (!mapped) {
-        mapped = await getCategoryMap(leafName)
+        mapped = await withSyncStage('category-map.read-legacy', () => getCategoryMap(leafName))
         if (!mapped) {
           mapped = autoMatchSubCategory(leafName)
-          await setCategoryMap(leafName, mapped)
+          await withSyncStage('category-map.write-legacy', () => setCategoryMap(leafName, mapped))
           if (!(normalizeCategoryName(leafName) in DEFAULT_MATCH_KEYS)) unmatched.push(leafName)
         }
         resolved.set(leafName, mapped)
@@ -470,7 +474,7 @@ export async function decryptAndSync(fileText: string, passphrase: string, accou
   if (auth.currentUser?.uid !== account.uid || getActiveUid() !== account.uid || getActiveAccountId() !== account.accountId) {
     throw new Error('Your active account changed. Reopen Sync and try again.')
   }
-  const tag = await getFinanceImportTag()
+  const tag = await withSyncStage('settings.read-import-tag', () => getFinanceImportTag())
   const raw = extractConstruction(plaintext, tag)
   const unmatched = await resolveTypes(raw)
   const result = await syncConstruction(raw)

@@ -1,4 +1,4 @@
-name: Deploy Firebase Hosting
+name: Deploy Firebase Hosting and Firestore
 
 on:
   push:
@@ -64,5 +64,5 @@ jobs:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
 
-      - name: Deploy Firebase Hosting
-        run: npx firebase deploy --only hosting --project centering-manager --non-interactive
+      - name: Deploy Firebase Hosting, Firestore rules, and indexes
+        run: npx firebase deploy --only hosting,firestore:rules,firestore:indexes --project centering-manager --non-interactive

@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { describeSyncError } from './syncError'
+import { describeSyncError, withSyncStage } from './syncError'
 
 describe('sync error diagnostics', () => {
   it('preserves the Firestore code and raw message for permission denials', () => {
-    const details = describeSyncError(Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }))
+    const details = describeSyncError(Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied', syncStage: 'transactions.read-tombstones' }))
     expect(details.code).toBe('permission-denied')
+    expect(details.stage).toBe('transactions.read-tombstones')
     expect(details.message).toBe('Missing or insufficient permissions.')
     expect(details.userMessage).toContain('Firestore denied this request')
+  })
+
+  it('attaches a stage without replacing the original Firestore error', async () => {
+    const firestoreError = Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' })
+    await expect(withSyncStage('transactions.write-import', async () => { throw firestoreError })).rejects.toBe(firestoreError)
+    expect(describeSyncError(firestoreError).stage).toBe('transactions.write-import')
+    expect(describeSyncError(firestoreError).code).toBe('permission-denied')
   })
 
   it('identifies unauthenticated, App Check, failed precondition, and bad file failures', () => {

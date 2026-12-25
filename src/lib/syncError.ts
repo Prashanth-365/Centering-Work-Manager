@@ -1,12 +1,14 @@
 export interface SyncErrorDetails {
   code?: string
+  stage?: string
   message: string
   userMessage: string
 }
 
 export function describeSyncError(error: unknown): SyncErrorDetails {
-  const candidate = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : undefined
+  const candidate = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown; syncStage?: unknown } : undefined
   const code = typeof candidate?.code === 'string' ? candidate.code : undefined
+  const stage = typeof candidate?.syncStage === 'string' ? candidate.syncStage : undefined
   const message = error instanceof Error ? error.message : typeof candidate?.message === 'string' ? candidate.message : 'Sync failed. Try again.'
   const normalized = message.toLowerCase()
   const appCheckFailure = /app\s?check|attestation|debug token|appcheck/.test(normalized)
@@ -19,5 +21,19 @@ export function describeSyncError(error: unknown): SyncErrorDetails {
   else if (message.includes('Could not read the selected backup file')) userMessage = message
   else if (!code && /could not read the file|encrypted|passphrase|json|backup file/i.test(message)) userMessage = message
 
-  return { code, message, userMessage }
+  return { code, stage, message, userMessage }
+}
+
+export async function withSyncStage<T>(stage: string, operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation()
+  } catch (error) {
+    if (error && typeof error === 'object') {
+      Object.assign(error, { syncStage: stage })
+      throw error
+    }
+    const wrapped = new Error(String(error)) as Error & { syncStage: string }
+    wrapped.syncStage = stage
+    throw wrapped
+  }
 }
