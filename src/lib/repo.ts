@@ -10,6 +10,7 @@ import type { DomainCollection } from './firestoreTypes'
 import { splitAdvanceAmount, splitAssignedTotal, splitGroupAllocationTotal, validateSplitAllocations, type FloorSplitAllocation } from './paymentSplit'
 import { moldOutstanding } from './compute/profit'
 import { buildingDatesFromMolds, buildingStatusFromMolds, moldPaymentStatusFromAmounts, moldStatusFromDates, moldStatusWithPayment, validateMoldDates } from './lifecycle'
+import { withSyncStage } from './syncError'
 
 const currentSettings = async (): Promise<Settings> => (await getAccountSettings<Settings>()) ?? {
   id: 'app', shiftBlocks: DEFAULT_SHIFT_BLOCKS, defaultFoodBreakfast: DEFAULTS.foodBreakfast, defaultFoodLunch: DEFAULTS.foodLunch,
@@ -428,8 +429,11 @@ export async function getFinanceTransactions():Promise<SyncedTransaction[]>{retu
 export { listDeletedFinanceTransactionIds as getDeletedFinanceTransactionIds }
 export async function getFinanceReconciliationData() {
   const [transactions, buildings, owners, workers, aliases] = await Promise.all([
-    listDomain<SyncedTransaction>('syncedTransactions'), listDomain<Building>('buildings'),
-    listDomain<Owner>('owners'), listDomain<Worker>('workers'), listDomain<TransactionAlias>('transactionAliases'),
+    withSyncStage('reconciliation.read-transactions', () => listDomain<SyncedTransaction>('syncedTransactions')),
+    withSyncStage('reconciliation.read-buildings', () => listDomain<Building>('buildings')),
+    withSyncStage('reconciliation.read-owners', () => listDomain<Owner>('owners')),
+    withSyncStage('reconciliation.read-workers', () => listDomain<Worker>('workers')),
+    withSyncStage('reconciliation.read-aliases', () => listDomain<TransactionAlias>('transactionAliases')),
   ])
   return { transactions, buildings, owners, workers, aliases }
 }
