@@ -197,7 +197,7 @@ export async function reassignCompletedTransaction(id: string, values: Completed
     if (!values.buildingId || !values.moldId) throw new Error('Choose a building and floor for owner payments.')
     const [building, mold] = await Promise.all([read<Building>('buildings', values.buildingId), read<Mold>('molds', values.moldId)])
     if (!building || !mold || mold.buildingId !== building.id) throw new Error('Choose a floor that belongs to the selected building.')
-  } else if (['Wage', 'Advance', 'Food', 'Transport', 'Rent'].includes(values.subCategory) && !values.workerId) {
+  } else if (['Wage', 'Advance', 'Food'].includes(values.subCategory) && !values.workerId) {
     throw new Error('Choose a worker for this payment category.')
   }
   const description = values.description?.trim() ?? ''
@@ -437,7 +437,7 @@ export async function getFinanceReconciliationData() {
   ])
   return { transactions, buildings, owners, workers, aliases }
 }
-export async function getAssignedFinancePage(pageSize:number,cursor?:DocumentSnapshot,constraints:import('firebase/firestore').QueryConstraint[]=[]){return listDomainPage<SyncedTransaction>('syncedTransactions',[where('assignmentStatus','==','assigned'),...constraints],pageSize,'date',cursor,'createdAt')}
+export async function getAssignedFinancePage(pageSize:number,cursor?:DocumentSnapshot){return listDomainPage<SyncedTransaction>('syncedTransactions',[where('assignmentStatus','==','assigned')],pageSize,'date',cursor,'createdAt')}
 export async function upsertFinanceTransactions(rows: SyncedTransaction[], retiredFingerprintIds: string[] = [], mergedPaymentIds: string[] = []): Promise<void> {
   const existingRows = await getFinanceTransactions()
   const existingIds = new Set(existingRows.map((row) => row.id))

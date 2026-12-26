@@ -63,8 +63,8 @@ export const SUBCATEGORY_FIELDS: Record<string, AssignField[]> = {
   Wage: ['worker'],
   Advance: ['worker'],
   Food: ['worker'],
-  Transport: ['worker'],
-  Rent: ['worker'],
+  Transport: [],
+  Rent: [],
   Material: ['materialDescription'],
   OtherExpense: ['otherExpenseType'],
 }

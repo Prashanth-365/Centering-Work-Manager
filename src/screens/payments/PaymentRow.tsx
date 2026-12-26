@@ -41,11 +41,12 @@ export function PaymentRow({
           <span className="truncate text-sm font-semibold">{location || paymentCategoryLabel(transaction.subCategory)}</span>
           {transaction.splitRole === 'child' && <Badge variant="outline" className="shrink-0 text-[10px]">Split</Badge>}
         </span>
-        <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           <span className="shrink-0">{formatDate(transaction.date)}</span>
           <span aria-hidden="true">·</span>
           <span className="truncate">{transaction.description || paymentCategoryLabel(transaction.subCategory)}</span>
         </span>
+          {(transaction.financeCategory || transaction.financeSubcategory) && <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">Source: {[transaction.financeCategory, transaction.financeSubcategory].filter(Boolean).join(' · ')}</span>}
       </span>
       <MoneyText value={isCredit ? transaction.amount : -transaction.amount} signed kind={isCredit ? 'received' : 'paid'} className="shrink-0 text-sm font-bold tabular-nums" />
     </button>

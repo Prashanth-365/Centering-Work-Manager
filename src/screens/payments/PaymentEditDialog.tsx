@@ -66,7 +66,7 @@ export function PaymentEditDialog({
 
   const buildingMolds = molds.filter((mold) => mold.buildingId === buildingId)
   const isOwnerReceipt = subCategory === 'OwnerReceipt'
-  const needsWorker = ['Wage', 'Advance', 'Food', 'Transport', 'Rent'].includes(subCategory)
+  const needsWorker = ['Wage', 'Advance', 'Food'].includes(subCategory)
   const needsMaterial = subCategory === 'Material'
   const needsOtherType = subCategory === 'OtherExpense'
   const valid = !!date && Number(amount) > 0 && (!isOwnerReceipt || (!!buildingId && !!moldId)) && (!needsWorker || !!workerId) && (!needsMaterial || !!materialDescription.trim()) && (!needsOtherType || !!otherExpenseType)

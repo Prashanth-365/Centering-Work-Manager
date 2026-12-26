@@ -19,6 +19,43 @@ export function assignedSettledTransactions<T extends SyncedTransaction>(transac
   return orderCompletedTransactions(transactions.filter((txn) => txn.assignmentStatus === 'assigned' && countsAsSettled(txn) && !txn.locallyDeleted && !txn.mergedBankTxnId && txn.splitRole !== 'source'))
 }
 
+export interface CompletedTransactionFilters {
+  category?: string
+  subcategory?: string
+  buildingId?: string
+  moldId?: string
+  workerId?: string
+  from?: string
+  to?: string
+  mode?: string
+  type?: string
+}
+
+export function filterCompletedTransactions<T extends SyncedTransaction>(
+  transactions: T[],
+  filters: CompletedTransactionFilters,
+  ownerIdsByBuilding: ReadonlyMap<string, string | undefined>,
+): T[] {
+  return transactions.filter((txn) => {
+    if (filters.category && txn.subCategory !== filters.category) return false
+    if (filters.subcategory) {
+      const detail = txn.subCategory === 'OwnerReceipt'
+        ? (txn.buildingId ? ownerIdsByBuilding.get(txn.buildingId) : undefined)
+        : ['Wage', 'Advance', 'Food'].includes(txn.subCategory)
+          ? txn.workerId
+          : txn.financeSubcategory ?? txn.typeName ?? txn.otherExpenseType ?? txn.materialDescription
+      if (detail !== filters.subcategory) return false
+    }
+    if (filters.buildingId && txn.buildingId !== filters.buildingId) return false
+    if (filters.moldId && txn.moldId !== filters.moldId) return false
+    if (filters.workerId && txn.workerId !== filters.workerId) return false
+    if (filters.from && txn.date < filters.from || filters.to && txn.date > filters.to) return false
+    if (filters.mode && txn.settlementMode !== filters.mode) return false
+    if (filters.type && (txn.financeSubcategory ?? txn.typeName ?? txn.otherExpenseType ?? txn.materialDescription) !== filters.type) return false
+    return true
+  })
+}
+
 export function orderCompletedTransactions<T extends SyncedTransaction>(transactions: T[]): T[] {
   return [...transactions].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt ?? b.firstSeenAt ?? 0) - (a.createdAt ?? a.firstSeenAt ?? 0) || a.id.localeCompare(b.id))
 }

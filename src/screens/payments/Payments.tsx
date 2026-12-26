@@ -8,7 +8,6 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { where, type QueryConstraint } from 'firebase/firestore'
 import { AssignPopup } from './AssignPopup'
 import { PaymentRow } from './PaymentRow'
 import { PaymentEditDialog, type PaymentEditValues } from './PaymentEditDialog'
@@ -29,12 +28,12 @@ import {
 } from '@/lib/hooks'
 import { autoAssignFinanceTransactions, deleteFinanceTransactions, reassignCompletedTransaction, updateSettlementStatus, markFinanceDuplicateResolved, resolveAmbiguousFinanceDuplicate } from '@/lib/repo'
 import { reconcilePendingFinanceTransactions } from '@/lib/sync'
-import { canAutoAssign, suggestFinanceAssignment } from '@/lib/financeMatching'
+import { canAutoAssign, requiresFinanceReview, suggestFinanceAssignment } from '@/lib/financeMatching'
 import { toast } from '@/lib/toast'
 import { byId, buildingName } from '@/lib/select'
 import { formatDate } from '@/lib/dates'
 import { money } from '@/lib/format'
-import { assignedSettledTransactions, paymentNet } from '@/lib/settlement'
+import { assignedSettledTransactions, filterCompletedTransactions, paymentNet } from '@/lib/settlement'
 import type { OtherExpenseType, SyncedTransaction } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -69,32 +68,13 @@ export function Payments() {
   const [selectedIds, setSelectedIds] = React.useState<string[]>([])
   const [bulkDeleteOpen, setBulkDeleteOpen] = React.useState(false)
   const selectionMode = selectedIds.length > 0
-  const assignedConstraints = React.useMemo<QueryConstraint[]>(() => {
-    const constraints: QueryConstraint[] = []
-    if (category) constraints.push(where('subCategory', '==', category))
-    if (subcategory && category === 'OwnerReceipt') {
-      const ownerBuildingIds = buildings.filter((building) => building.ownerId === subcategory).map((building) => building.id)
-      if (ownerBuildingIds.length <= 30) constraints.push(ownerBuildingIds.length ? where('buildingId', 'in', ownerBuildingIds) : where('buildingId', '==', '__no_matching_building__'))
-    } else if (subcategory && ['Wage', 'Advance', 'Food', 'Transport', 'Rent'].includes(category)) {
-      constraints.push(where('workerId', '==', subcategory))
-    } else if (subcategory && category === 'Material') {
-      constraints.push(where('materialDescription', '==', subcategory))
-    } else if (subcategory && category === 'OtherExpense') {
-      constraints.push(where('otherExpenseType', '==', subcategory))
-    }
-    if (filterBuildingId) constraints.push(where('buildingId', '==', filterBuildingId))
-    if (filterMoldId) constraints.push(where('moldId', '==', filterMoldId))
-    if (filterWorkerId) constraints.push(where('workerId', '==', filterWorkerId))
-    if (from) constraints.push(where('date', '>=', from))
-    if (to) constraints.push(where('date', '<=', to))
-    if (mode) constraints.push(where('settlementMode', '==', mode))
-    if (filterType && category === 'Material') constraints.push(where('materialDescription', '==', filterType))
-    if (filterType && category === 'OtherExpense') constraints.push(where('otherExpenseType', '==', filterType))
-    return constraints
-  }, [category, subcategory, filterBuildingId, filterMoldId, filterWorkerId, filterType, from, to, mode, buildings])
   const assignedFilterKey = JSON.stringify([category, subcategory, filterBuildingId, filterMoldId, filterWorkerId, filterType, from, to, mode])
-  const assignedPage = useAssignedTransactionsPage(30, assignedConstraints, assignedFilterKey)
-  const assigned = React.useMemo(() => assignedSettledTransactions(assignedPage.rows), [assignedPage.rows])
+  const assignedPage = useAssignedTransactionsPage(30)
+  const completedRows = React.useMemo(() => assignedSettledTransactions(assignedPage.rows), [assignedPage.rows])
+  const ownerIdsByBuilding = React.useMemo(() => new Map(buildings.map((building) => [building.id, building.ownerId])), [buildings])
+  const assigned = React.useMemo(() => filterCompletedTransactions(completedRows, {
+    category, subcategory, buildingId: filterBuildingId, moldId: filterMoldId, workerId: filterWorkerId, from, to, mode, type: filterType,
+  }, ownerIdsByBuilding), [completedRows, category, subcategory, filterBuildingId, filterMoldId, filterWorkerId, from, to, mode, filterType, ownerIdsByBuilding])
   const assignedLoading = assignedPage.loading
   const refreshAssigned = assignedPage.refresh
   const loadMoreRef = React.useRef<HTMLDivElement>(null)
@@ -135,25 +115,29 @@ export function Payments() {
   const [deletingAssigned, setDeletingAssigned] = React.useState<SyncedTransaction | null>(null)
   const [selectedDuplicate, setSelectedDuplicate] = React.useState<SyncedTransaction | null>(null)
   const [duplicateBusy, setDuplicateBusy] = React.useState(false)
-  const reviewCount = queue.length + pendingPayments.length + duplicatePayments.length
-  const sortedQueue = React.useMemo(
-    () => [...queue].sort((a, b) => {
-      if (a.assignmentStatus !== b.assignmentStatus) return a.assignmentStatus === 'needsReview' ? -1 : 1
-      return a.date < b.date ? 1 : -1
+  const classifiedQueue = React.useMemo(() => queue.map((txn) => ({
+    txn,
+    suggestion: suggestFinanceAssignment(txn, { buildings, owners, workers, molds, aliases }),
+  })), [queue, buildings, owners, workers, molds, aliases])
+  const sortedClassifiedQueue = React.useMemo(
+    () => [...classifiedQueue].sort((a, b) => {
+      if (a.txn.assignmentStatus !== b.txn.assignmentStatus) return a.txn.assignmentStatus === 'needsReview' ? -1 : 1
+      return a.txn.date < b.txn.date ? 1 : -1
     }),
-    [queue],
+    [classifiedQueue],
   )
-
-  const safeAssignments = React.useMemo(() => sortedQueue.flatMap((txn) => {
-    const suggestion = suggestFinanceAssignment(txn, { buildings, owners, workers, molds, aliases })
-    return canAutoAssign(txn, suggestion) ? [{ id: txn.id, patch: { buildingId: suggestion.buildingId, moldId: suggestion.moldId, workerId: suggestion.workerId } }] : []
-  }), [sortedQueue, buildings, owners, workers, molds, aliases])
+  const sortedQueue = React.useMemo(() => sortedClassifiedQueue.filter(({ txn, suggestion }) => requiresFinanceReview(txn, suggestion)).map(({ txn }) => txn), [sortedClassifiedQueue])
+  const reviewCount = sortedQueue.length + pendingPayments.length + duplicatePayments.length
+  const safeAssignments = React.useMemo(() => sortedClassifiedQueue.flatMap(({ txn, suggestion }) =>
+    canAutoAssign(txn, suggestion) ? [{ id: txn.id, patch: { buildingId: suggestion.buildingId, moldId: suggestion.moldId, workerId: suggestion.workerId } }] : [],
+  ), [sortedClassifiedQueue])
 
   async function autoAssignSafeMatches() {
     if (!safeAssignments.length || autoAssigning) return
     setAutoAssigning(true)
     try {
       const count = await autoAssignFinanceTransactions(safeAssignments)
+      refreshAssigned()
       toast.success(`${count} transaction${count === 1 ? '' : 's'} auto-assigned.`)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Auto-assign failed.')
@@ -228,33 +212,18 @@ export function Payments() {
     { value: 'OtherExpense', label: 'Other' },
   ]
   const selectedCategory = category
-  const filteredAssigned = React.useMemo(() => assigned.filter((t) => {
-    if (category && t.subCategory !== category) return false
-    if (subcategory) {
-      const ownerId = t.buildingId ? buildingsById.get(t.buildingId)?.ownerId : undefined
-      if ((ownerId ?? t.workerId ?? t.otherExpenseType ?? t.materialDescription ?? '') !== subcategory) return false
-    }
-    if (from && t.date < from || to && t.date > to) return false
-    if (mode && t.settlementMode !== mode) return false
-    if (filterBuildingId && t.buildingId !== filterBuildingId) return false
-    if (filterMoldId && t.moldId !== filterMoldId) return false
-    if (filterWorkerId && t.workerId !== filterWorkerId) return false
-    if (filterType && (t.otherExpenseType ?? t.materialDescription ?? '') !== filterType) return false
-    return true
-  }), [assigned, category, subcategory, from, to, mode, filterBuildingId, filterMoldId, filterWorkerId, filterType, buildingsById])
+  const filteredAssigned = assigned
 
   const subcategoryOptions = React.useMemo(() => {
-    const categoryRows = assigned.filter((t) => !category || t.subCategory === category)
+    const categoryRows = completedRows.filter((t) => !category || t.subCategory === category)
     if (category === 'OwnerReceipt') return [...new Map(categoryRows.flatMap((t) => { const ownerId = t.buildingId ? buildingsById.get(t.buildingId)?.ownerId : undefined; const owner = ownerId ? ownersById.get(ownerId) : undefined; return owner ? [[owner.id, { value: owner.id, label: owner.name }] as const] : [] })).values()]
-    if (['Wage', 'Advance', 'Food', 'Transport', 'Rent'].includes(category)) return [...new Map(categoryRows.filter((t) => t.workerId).map((t) => [t.workerId!, { value: t.workerId!, label: workersById.get(t.workerId!)?.name ?? 'Worker' }])).values()]
-    if (category === 'Material') return [...new Set(categoryRows.map((t) => t.materialDescription).filter((value): value is string => !!value))].map((value) => ({ value, label: value }))
-    if (category === 'OtherExpense') return [...new Set(categoryRows.map((t) => t.otherExpenseType).filter((value): value is string => !!value))].map((value) => ({ value, label: value }))
-    return []
-  }, [assigned, category, buildingsById, ownersById, workersById])
+    if (['Wage', 'Advance', 'Food'].includes(category)) return [...new Map(categoryRows.filter((t) => t.workerId).map((t) => [t.workerId!, { value: t.workerId!, label: workersById.get(t.workerId!)?.name ?? 'Worker' }])).values()]
+    return [...new Set(categoryRows.map((t) => t.financeSubcategory ?? t.typeName ?? t.otherExpenseType ?? t.materialDescription).filter((value): value is string => !!value))].map((value) => ({ value, label: value }))
+  }, [completedRows, category, buildingsById, ownersById, workersById])
 
   const selectedOwnerBuildings = React.useMemo(() => buildings.filter((building) => selectedCategory !== 'OwnerReceipt' || !subcategory || building.ownerId === subcategory), [buildings, selectedCategory, subcategory])
   const availableMolds = React.useMemo(() => molds.filter((mold) => !filterBuildingId || mold.buildingId === filterBuildingId), [molds, filterBuildingId])
-  const availableWorkers = React.useMemo(() => workers.filter((worker) => !selectedCategory || !['Wage', 'Advance', 'Food', 'Transport', 'Rent'].includes(selectedCategory) || assigned.some((txn) => txn.subCategory === selectedCategory && txn.workerId === worker.id)), [workers, assigned, selectedCategory])
+  const availableWorkers = React.useMemo(() => workers.filter((worker) => !selectedCategory || !['Wage', 'Advance', 'Food'].includes(selectedCategory) || completedRows.some((txn) => txn.subCategory === selectedCategory && txn.workerId === worker.id)), [workers, completedRows, selectedCategory])
 
   function targetLabel(t: SyncedTransaction): string {
     if (t.buildingId) {
@@ -263,14 +232,16 @@ export function Payments() {
       return m ? `${b} · ${m}` : b
     }
     if (t.workerId) return workersById.get(t.workerId)?.name ?? 'Worker'
-    if (t.materialDescription) return t.materialDescription
-    if (t.otherExpenseType) return t.otherExpenseType
-    return '—'
+    if (t.materialDescription) return [t.financeCategory, t.financeSubcategory ?? t.typeName, t.materialDescription].filter(Boolean).join(' · ')
+    if (t.otherExpenseType) return [t.financeCategory, t.financeSubcategory ?? t.typeName, t.otherExpenseType].filter(Boolean).join(' · ')
+    return [t.financeCategory, t.financeSubcategory].filter(Boolean).join(' · ') || paymentCategoryLabel(t.subCategory)
   }
 
   const total = paymentNet(filteredAssigned)
-  const subcategoryQuerySupported = !subcategory || category !== 'OwnerReceipt' || buildings.filter((building) => building.ownerId === subcategory).length <= 30
   const [reconciling, setReconciling] = React.useState(false)
+  const completedLoadErrorCode = assignedPage.error && 'code' in assignedPage.error && typeof assignedPage.error.code === 'string'
+    ? assignedPage.error.code
+    : undefined
 
   async function runReconciliation() {
     setReconciling(true)
@@ -369,11 +340,9 @@ export function Payments() {
 
           <TabsContent value="completed" className="space-y-3">
             <Button className="w-full" variant="outline" disabled={reconciling} onClick={() => void runReconciliation()}>{reconciling ? 'Reconciling…' : 'Reconcile imported transactions'}</Button>
-                {assigned.length === 0 && assignedPage.error ? (
-                  <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"><p>Could not load completed payments. The saved data has not been confirmed as empty.</p><Button variant="outline" size="sm" className="mt-2" onClick={assignedPage.retry}>Retry</Button></div>
-                ) : assigned.length === 0 && !assignedLoading ? (
-              <EmptyState icon={Inbox} title="No assigned payments yet" />
-            ) : (
+                {completedRows.length === 0 && assignedPage.error ? (
+                  <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"><p>Could not load completed payments. The saved data has not been confirmed as empty.</p><p className="mt-2 text-xs font-medium">Firestore error: {completedLoadErrorCode ?? 'unknown code'}</p><pre className="mt-1 whitespace-pre-wrap break-words text-xs">{assignedPage.error.message}</pre><Button variant="outline" size="sm" className="mt-2" onClick={assignedPage.retry}>Retry</Button></div>
+                ) : (
               <>
                 <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
                   <label className="min-w-0 text-[10px] text-muted-foreground">Category
@@ -398,7 +367,7 @@ export function Payments() {
                         <label className="block text-xs text-muted-foreground">Building<Select value={filterBuildingId || 'all'} onValueChange={(value) => { setFilterBuildingId(value === 'all' ? '' : value); setFilterMoldId('') }}><SelectTrigger className="mt-1"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All buildings</SelectItem>{selectedOwnerBuildings.map((building) => <SelectItem key={building.id} value={building.id}>{buildingName(building, ownersById)}</SelectItem>)}</SelectContent></Select></label>
                         <label className="block text-xs text-muted-foreground">Floor<Select value={filterMoldId || 'all'} onValueChange={(value) => setFilterMoldId(value === 'all' ? '' : value)} disabled={!filterBuildingId}><SelectTrigger className="mt-1"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All floors</SelectItem>{availableMolds.map((mold) => <SelectItem key={mold.id} value={mold.id}>{mold.floorName}</SelectItem>)}</SelectContent></Select></label>
                       </>}
-                      {['Wage', 'Advance', 'Food', 'Transport', 'Rent'].includes(category) && <label className="block text-xs text-muted-foreground">Worker<Select value={filterWorkerId || 'all'} onValueChange={(value) => setFilterWorkerId(value === 'all' ? '' : value)}><SelectTrigger className="mt-1"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All workers</SelectItem>{availableWorkers.map((worker) => <SelectItem key={worker.id} value={worker.id}>{worker.name}</SelectItem>)}</SelectContent></Select></label>}
+                      {['Wage', 'Advance', 'Food'].includes(category) && <label className="block text-xs text-muted-foreground">Worker<Select value={filterWorkerId || 'all'} onValueChange={(value) => setFilterWorkerId(value === 'all' ? '' : value)}><SelectTrigger className="mt-1"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All workers</SelectItem>{availableWorkers.map((worker) => <SelectItem key={worker.id} value={worker.id}>{worker.name}</SelectItem>)}</SelectContent></Select></label>}
                       {['Material', 'Transport', 'OtherExpense'].includes(category) && <label className="block text-xs text-muted-foreground">Type<Input value={filterType} onChange={(event) => setFilterType(event.target.value)} placeholder="All types" className="mt-1" /></label>}
                       <div className="grid grid-cols-2 gap-3"><label className="text-xs text-muted-foreground">From<Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="mt-1" /></label><label className="text-xs text-muted-foreground">To<Input type="date" value={to} onChange={(event) => setTo(event.target.value)} className="mt-1" /></label></div>
                       <label className="block text-xs text-muted-foreground">Mode<Select value={mode || 'all'} onValueChange={(value) => setMode(value === 'all' ? '' : value)}><SelectTrigger className="mt-1"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All modes</SelectItem><SelectItem value="cash">Cash</SelectItem><SelectItem value="online">Online</SelectItem></SelectContent></Select></label>
@@ -412,10 +381,16 @@ export function Payments() {
                 </div>
                 {selectionMode && <div className="sticky top-2 z-10 flex items-center justify-between rounded-xl border bg-card p-3 shadow-card"><span className="text-sm font-medium">{selectedIds.length} selected</span><div className="flex gap-2"><Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>Cancel</Button><Button variant="destructive" size="sm" onClick={() => setBulkDeleteOpen(true)}>Delete selected</Button></div></div>}
                 {assignedLoading && assigned.length === 0 && <p className="py-4 text-center text-sm text-muted-foreground">Loading assigned payments…</p>}
-                {assignedPage.error && assigned.length > 0 && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"><p>Could not load more completed payments.</p><Button variant="outline" size="sm" className="mt-2" onClick={assignedPage.retry}>Retry</Button></div>}
+                {assignedPage.error && completedRows.length > 0 && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"><p>Could not load more completed payments.</p><p className="mt-2 text-xs font-medium">Firestore error: {completedLoadErrorCode ?? 'unknown code'}</p><pre className="mt-1 whitespace-pre-wrap break-words text-xs">{assignedPage.error.message}</pre><Button variant="outline" size="sm" className="mt-2" onClick={assignedPage.retry}>Retry</Button></div>}
 
-                {!subcategoryQuerySupported ? <EmptyState icon={Inbox} title="Owner has too many buildings to filter at once" description="Choose a building from Advanced filters instead." /> : filteredAssigned.length === 0 ? (
-                  <EmptyState icon={Inbox} title="No matches" description="Try adjusting the date range or categories." />
+                {filteredAssigned.length === 0 && !assignedPage.hasMore && !assignedLoading ? (
+                  completedRows.length === 0 ? (
+                    <EmptyState icon={Inbox} title="No assigned payments yet" />
+                  ) : (
+                    <EmptyState icon={Inbox} title="No matches" description="Try adjusting the date range or categories." />
+                  )
+                ) : filteredAssigned.length === 0 && (assignedPage.hasMore || assignedLoading) ? (
+                  <p className="py-4 text-center text-sm text-muted-foreground">Searching older payments for matches…</p>
                 ) : filteredAssigned.length > 0 ? (
                   <div className="space-y-2">
                     {filteredAssigned.map((transaction) => (

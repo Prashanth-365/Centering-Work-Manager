@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assignedSettledTransactions, buildUpiPayUrl, confirmedTransactions, extractVpaFromUpiUri, matchImportedPayment, paymentNet } from './settlement'
+import { assignedSettledTransactions, buildUpiPayUrl, confirmedTransactions, extractVpaFromUpiUri, filterCompletedTransactions, matchImportedPayment, paymentNet } from './settlement'
 import type { SyncedTransaction } from './types'
 
 const candidate = (overrides: Partial<Parameters<typeof matchImportedPayment>[0]> = {}) => ({
@@ -84,6 +84,20 @@ describe('settlement helpers', () => {
       txn({ id: 'newer-same-day', date: '2026-03-10', status: 'confirmed', createdAt: 200 }),
     ])
     expect(firstBatch[0].id).toBe('newer-same-day')
+  })
+
+  it('applies combined Completed filters using imported finance subcategory values', () => {
+    const importedMaterial = txn({
+      id: 'imported-material', subCategory: 'Material', financeCategory: 'Site Expenses',
+      financeSubcategory: 'Plywood', date: '2026-03-10', settlementMode: 'cash',
+    })
+    const other = txn({ id: 'other', subCategory: 'OtherExpense', financeSubcategory: 'Fuel', date: '2026-03-11' })
+    const rows = filterCompletedTransactions(
+      [importedMaterial, other],
+      { category: 'Material', subcategory: 'Plywood', type: 'Plywood', from: '2026-03-10', to: '2026-03-10', mode: 'cash' },
+      new Map(),
+    )
+    expect(rows.map((row) => row.id)).toEqual(['imported-material'])
   })
 
   it('extracts a bare UPI ID from a UPI payment QR or plain-ID QR', () => {

@@ -9,6 +9,8 @@ export interface FinanceAssignmentSuggestion {
   reason?: string
 }
 
+const WORKER_PAYMENT_CATEGORIES = ['Wage', 'Advance', 'Food']
+
 export interface FinanceMatchEntities {
   buildings: Building[]
   owners: Owner[]
@@ -52,7 +54,7 @@ export function suggestFinanceAssignment(txn: SyncedTransaction, entities: Finan
     return { buildingId: building.id, moldId: mold.id, confidence: ownerAliases.length ? 'alias' : 'exact' }
   }
 
-  if (['Wage', 'Advance', 'Food', 'Transport', 'Rent'].includes(txn.subCategory)) {
+  if (WORKER_PAYMENT_CATEGORIES.includes(txn.subCategory)) {
     const workerAliases = [...new Set(aliases.filter((alias) => alias.targetType === 'worker').map((alias) => alias.targetId))]
     const exactWorkers = entities.workers.filter((worker) => worker.active && normalizedMatch(worker.name, subcategory))
     const workerIds = workerAliases.length ? workerAliases : exactWorkers.map((worker) => worker.id)
@@ -60,15 +62,20 @@ export function suggestFinanceAssignment(txn: SyncedTransaction, entities: Finan
     return worker ? { workerId: worker.id, confidence: workerAliases.length ? 'alias' : 'exact' } : { confidence: 'none', reason: workerIds.length > 1 ? 'More than one worker matches.' : 'No exact active worker match.' }
   }
 
-  return { confidence: 'none', reason: 'This category requires manual review.' }
+  return { confidence: 'none', reason: 'No entity match is required for this expense category.' }
 }
 
 export function canAutoAssign(txn: SyncedTransaction, suggestion: FinanceAssignmentSuggestion): boolean {
-  if (suggestion.confidence === 'none') return false
   if (txn.assignmentStatus !== 'unassigned') return false
-  if (txn.subCategory === 'OwnerReceipt') return !!suggestion.buildingId && !!suggestion.moldId
-  if (['Wage', 'Advance', 'Food', 'Transport', 'Rent'].includes(txn.subCategory)) return !!suggestion.workerId
-  return false
+  if (txn.subCategory === 'OwnerReceipt') return false
+  if (WORKER_PAYMENT_CATEGORIES.includes(txn.subCategory)) return suggestion.confidence !== 'none' && !!suggestion.workerId
+  return true
+}
+
+export function requiresFinanceReview(txn: SyncedTransaction, suggestion: FinanceAssignmentSuggestion): boolean {
+  if (txn.assignmentStatus === 'needsReview') return true
+  if (txn.assignmentStatus !== 'unassigned') return false
+  return txn.subCategory === 'OwnerReceipt' || !canAutoAssign(txn, suggestion)
 }
 
 export function isFinanceCategory(value: string): value is SubCategory {

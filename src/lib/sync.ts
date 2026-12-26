@@ -418,7 +418,7 @@ async function resolveTypes(raw: RawTxn[]): Promise<string[]> {
           const categoryGuess = autoMatchSubCategory(categoryName)
           if (categoryGuess !== 'OtherExpense' || !leafName) {
             mapped = categoryGuess
-            await withSyncStage('category-map.write-finance', () => setFinanceCategoryMap(categoryName, mapped))
+            await withSyncStage('category-map.write-finance', () => setFinanceCategoryMap(categoryName, categoryGuess))
             if (categoryGuess === 'OtherExpense' && !(normalizeCategoryName(categoryName) in DEFAULT_MATCH_KEYS)) unmatched.push(categoryName)
           }
         }
@@ -434,8 +434,9 @@ async function resolveTypes(raw: RawTxn[]): Promise<string[]> {
       if (!mapped) {
         mapped = await withSyncStage('category-map.read-legacy', () => getCategoryMap(leafName))
         if (!mapped) {
-          mapped = autoMatchSubCategory(leafName)
-          await withSyncStage('category-map.write-legacy', () => setCategoryMap(leafName, mapped))
+          const categoryGuess = autoMatchSubCategory(leafName)
+          mapped = categoryGuess
+          await withSyncStage('category-map.write-legacy', () => setCategoryMap(leafName, categoryGuess))
           if (!(normalizeCategoryName(leafName) in DEFAULT_MATCH_KEYS)) unmatched.push(leafName)
         }
         resolved.set(leafName, mapped)

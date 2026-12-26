@@ -39,6 +39,7 @@ export function PaymentDetailsDialog({
             {transaction.splitRole === 'child' && <Badge variant="outline">Split allocation</Badge>}
           </div>
           {location && <p className="text-sm">{location}</p>}
+          {(transaction.financeCategory || transaction.financeSubcategory) && <p className="text-xs text-muted-foreground">Source category: {[transaction.financeCategory, transaction.financeSubcategory].filter(Boolean).join(' · ')}</p>}
           {transaction.payeeName && <p className="text-sm">Payee: {transaction.payeeName}</p>}
           {transaction.description && <p className="rounded-lg bg-muted/40 p-3 text-sm">{transaction.description}</p>}
         </div>
