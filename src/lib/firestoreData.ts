@@ -144,8 +144,17 @@ export async function writeAttendanceWithBlocks(
     if (oldWorkerId === workerId && oldDate === date && oldAttendance?.blocks.includes(block)) continue
     batch.set(doc(store(), 'attendanceBlocks', `${accountId}_${workerId}_${date}_${block}`), { accountId, workerId, date, block, attendanceId: id, createdBy: uid, createdAt: serverTimestamp() })
   }
-  const ref = accountDocument('attendance', id), current = await getDoc(ref)
-  batch.set(ref, { ...clean(row, true), id, accountId, ...(current.exists() ? { createdAt: current.data().createdAt, createdBy: current.data().createdBy } : { createdAt: serverTimestamp(), createdBy: uid, deletedAt: null, deletedBy: null }), updatedAt: serverTimestamp(), updatedBy: uid }, { merge: true })
+  const ref = accountDocument('attendance', id)
+  const attendanceData = {
+    ...clean(row, !!oldAttendance),
+    id,
+    accountId,
+    ...(!oldAttendance ? { createdAt: serverTimestamp(), createdBy: uid, deletedAt: null, deletedBy: null } : {}),
+    updatedAt: serverTimestamp(),
+    updatedBy: uid,
+  }
+  if (oldAttendance) batch.update(ref, attendanceData)
+  else batch.set(ref, attendanceData)
   await batch.commit()
 }
 export async function softDeleteAttendanceWithBlocks(id: string, workerId: string, date: string, blocks: number[]): Promise<void> {

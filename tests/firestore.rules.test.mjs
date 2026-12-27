@@ -154,6 +154,37 @@ describe('Firestore tenant and role boundaries', () => {
     await assertFails(getDoc(doc(workerDb, 'attendanceBlocks/acct-a_worker-a_2026-01-01_1')))
   })
 
+  it('allows an admin to create an audited attendance record and its block markers without reading a missing document', async () => {
+    const adminDb = testEnv.authenticatedContext('admin-a').firestore()
+    const attendanceRef = doc(adminDb, 'accounts/acct-a/attendance/new-attendance')
+    const markerRef = doc(adminDb, 'attendanceBlocks/acct-a_worker-a_2026-04-02_1')
+    await assertFails(getDoc(attendanceRef))
+
+    const batch = writeBatch(adminDb)
+    batch.set(markerRef, {
+      accountId: 'acct-a', workerId: 'worker-a', date: '2026-04-02', block: 1,
+      attendanceId: 'new-attendance', createdBy: 'admin-a', createdAt: serverTimestamp(),
+    })
+    batch.set(attendanceRef, {
+      id: 'new-attendance', accountId: 'acct-a', workerId: 'worker-a', buildingId: 'building-a',
+      date: '2026-04-02', blocks: [1], dayFraction: 0.5,
+      createdBy: 'admin-a', createdAt: serverTimestamp(), updatedBy: 'admin-a', updatedAt: serverTimestamp(),
+      deletedAt: null, deletedBy: null,
+    })
+    await assertSucceeds(batch.commit())
+    await assertSucceeds(getDoc(attendanceRef))
+    await assertSucceeds(getDoc(markerRef))
+
+    const workerDb = testEnv.authenticatedContext('worker-a').firestore()
+    const workerBatch = writeBatch(workerDb)
+    workerBatch.set(doc(workerDb, 'accounts/acct-a/attendance/worker-attendance'), {
+      id: 'worker-attendance', accountId: 'acct-a', workerId: 'worker-a', buildingId: 'building-a',
+      date: '2026-04-03', blocks: [1], createdBy: 'worker-a', createdAt: serverTimestamp(),
+      updatedBy: 'worker-a', updatedAt: serverTimestamp(), deletedAt: null,
+    })
+    await assertFails(workerBatch.commit())
+  })
+
   it('denies client writes to membership, account data, phone index, and unknown paths', async () => {
     const db = testEnv.authenticatedContext('admin-a').firestore()
     await assertFails(setDoc(doc(db, 'accountMembers/acct-a_worker-a'), { active: false }))
