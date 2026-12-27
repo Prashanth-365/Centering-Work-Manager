@@ -2,94 +2,70 @@ package app.centering.manager.plugins;
 
 import android.content.Intent;
 import android.net.Uri;
-
-import androidx.activity.result.ActivityResult;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.app.AlertDialog;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
-import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
-import java.util.Locale;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 @CapacitorPlugin(name = "UpiIntent")
 public class UpiIntentPlugin extends Plugin {
 	@PluginMethod
-	public void launch(PluginCall call) {
-		String rawUrl = call.getString("url");
-		if (rawUrl == null || !rawUrl.toLowerCase(Locale.ROOT).startsWith("upi://pay?")) {
-			call.reject("A valid UPI payment URL is required.");
+	public void launchChooser(PluginCall call) {
+		Intent discoveryIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("upi://pay"));
+		PackageManager packageManager = getContext().getPackageManager();
+		List<ResolveInfo> handlers = packageManager.queryIntentActivities(discoveryIntent, PackageManager.MATCH_DEFAULT_ONLY);
+		Map<String, ResolveInfo> appsByPackage = new LinkedHashMap<>();
+		for (ResolveInfo handler : handlers) {
+			if (handler.activityInfo != null && handler.activityInfo.packageName != null
+					&& packageManager.getLaunchIntentForPackage(handler.activityInfo.packageName) != null) {
+				appsByPackage.putIfAbsent(handler.activityInfo.packageName, handler);
+			}
+		}
+		if (appsByPackage.isEmpty()) {
+			call.reject("No installed UPI apps were found.");
 			return;
 		}
-		Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl));
-		Intent chooser = Intent.createChooser(intent, "Pay with UPI");
-		try {
-			startActivityForResult(call, chooser, "handleUpiResult");
-		} catch (Exception exception) {
-			call.reject("No UPI payment app could be opened.", exception);
-		}
-	}
 
-	@ActivityCallback
-	private void handleUpiResult(PluginCall call, ActivityResult activityResult) {
-		if (call == null || activityResult == null) return;
-		Intent data = activityResult.getData();
-		JSObject result = new JSObject();
-		result.put("activityResultCode", activityResult.getResultCode());
-		if (data != null && data.getData() != null) {
-			Uri response = data.getData();
-			result.put("response", response.toString());
-			copyResponseFields(result, response.getQueryParameter("response"));
-			copyQueryField(result, response, "status", "Status", "status");
-			copyQueryField(result, response, "txnId", "txnId", "TxnId");
-			copyQueryField(result, response, "approvalRefNo", "ApprovalRefNo", "approvalRefNo");
-			copyQueryField(result, response, "txnRef", "txnRef");
-		}
-		if (data != null && data.getExtras() != null) {
-			for (String key : data.getExtras().keySet()) {
-				Object value = data.getExtras().get(key);
-				if (value == null) continue;
-				String lowerKey = key.toLowerCase(Locale.ROOT);
-				if (key.equalsIgnoreCase("response")) {
-					result.put("response", String.valueOf(value));
-					copyResponseFields(result, String.valueOf(value));
-				} else if (lowerKey.contains("status")) {
-					result.put("status", String.valueOf(value));
-				} else if (lowerKey.contains("txnid")) {
-					result.put("txnId", String.valueOf(value));
-				} else if (lowerKey.contains("approval")) {
-					result.put("approvalRefNo", String.valueOf(value));
-				} else if (lowerKey.contains("txnref")) {
-					result.put("txnRef", String.valueOf(value));
+		List<String> packages = new ArrayList<>(appsByPackage.keySet());
+		List<String> labels = new ArrayList<>();
+		for (ResolveInfo handler : appsByPackage.values()) labels.add(handler.loadLabel(packageManager).toString());
+		getActivity().runOnUiThread(() -> new AlertDialog.Builder(getActivity())
+			.setTitle("Open UPI app")
+			.setItems(labels.toArray(new String[0]), (dialog, which) -> {
+				String packageName = packages.get(which);
+				Intent launchIntent = packageManager.getLaunchIntentForPackage(packageName);
+				if (launchIntent == null) {
+					launchIntent = new Intent(Intent.ACTION_MAIN);
+					launchIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+					launchIntent.setPackage(packageName);
 				}
-			}
-		}
+				try {
+					getActivity().startActivity(launchIntent);
+					JSObject result = new JSObject();
+					result.put("launched", true);
+					call.resolve(result);
+				} catch (Exception exception) {
+					call.reject("Could not open the selected UPI app.", exception);
+				}
+			})
+			.setNegativeButton("Cancel", (dialog, which) -> resolveCancelled(call))
+			.setOnCancelListener(dialog -> resolveCancelled(call))
+			.show());
+	}
+
+	private void resolveCancelled(PluginCall call) {
+		JSObject result = new JSObject();
+		result.put("cancelled", true);
 		call.resolve(result);
-	}
-
-	private void copyQueryField(JSObject target, Uri uri, String outputKey, String... queryKeys) {
-		for (String queryKey : queryKeys) {
-			String value = uri.getQueryParameter(queryKey);
-			if (value != null) {
-				target.put(outputKey, value);
-				return;
-			}
-		}
-	}
-
-	private void copyResponseFields(JSObject target, String rawResponse) {
-		if (rawResponse == null) return;
-		for (String field : rawResponse.split("&")) {
-			String[] parts = field.split("=", 2);
-			if (parts.length != 2) continue;
-			String key = Uri.decode(parts[0]).toLowerCase(Locale.ROOT);
-			String value = Uri.decode(parts[1]);
-			if (key.equals("status")) target.put("status", value);
-			else if (key.equals("txnid")) target.put("txnId", value);
-			else if (key.equals("approvalrefno")) target.put("approvalRefNo", value);
-			else if (key.equals("txnref")) target.put("txnRef", value);
-		}
 	}
 }

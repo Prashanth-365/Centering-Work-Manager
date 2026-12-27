@@ -38,7 +38,7 @@ else
   echo "patch-android: WARNING AndroidManifest.xml not found, skipping permission patch." >&2
 fi
 
-# 2a. Make UPI handlers visible for the native payment chooser.
+# 2a. Make installed UPI handlers visible so the app can present its own picker.
 if [ -f "$MANIFEST" ]; then
   if ! grep -q 'android:scheme="upi"' "$MANIFEST"; then
     sed -i 's#<application#<queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="upi" />\n        </intent>\n    </queries>\n\n    <application#' "$MANIFEST"

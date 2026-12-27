@@ -5,7 +5,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Clipboard } from '@capacitor/clipboard'
 
 interface UpiIntentPlugin {
-  launch(options: { url: string }): Promise<{ response?: string; status?: string; txnId?: string; approvalRefNo?: string; txnRef?: string; activityResultCode?: number }>
+  launchChooser(): Promise<{ launched?: boolean; cancelled?: boolean }>
 }
 
 const UpiIntent = registerPlugin<UpiIntentPlugin>('UpiIntent')
@@ -18,9 +18,9 @@ export function isAndroid(): boolean {
   return Capacitor.getPlatform() === 'android'
 }
 
-export async function launchUpiPayment(url: string) {
+export async function launchUpiAppChooser() {
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') throw new Error('UPI app launch is available only in the Android app.')
-  return UpiIntent.launch({ url })
+  return UpiIntent.launchChooser()
 }
 
 export async function copyText(value: string): Promise<void> {

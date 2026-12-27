@@ -16,13 +16,12 @@ import { money } from '@/lib/format'
 import { MoneyText } from '@/components/MoneyText'
 import { moldOutstanding } from '@/lib/compute/profit'
 import { clampSplitPrefill } from '@/lib/paymentSplit'
-import { copyText, isAndroid, isNative, launchUpiPayment, onAppStateChange } from '@/lib/native'
+import { copyText, isAndroid, isNative, launchUpiAppChooser, onAppStateChange } from '@/lib/native'
 import { workerBalance } from '@/lib/compute/balance'
 import type { WeekStart } from '@/lib/dates'
 import type { SettlementSource, SettlementStatus, SubCategory, SyncedTransaction } from '@/lib/types'
 import { toast } from '@/lib/toast'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { buildUpiPayUrl } from '@/lib/settlement'
 
 export function PaymentEntry() {
   const navigate = useNavigate()
@@ -89,12 +88,15 @@ export function PaymentEntry() {
     if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) { toast.error('Enter an amount greater than zero.'); return }
     try {
       await copyText(vpa.trim())
-      manualAppOpenedRef.current = true
-      const upiUrl = buildUpiPayUrl({ upiId: vpa.trim(), name: payeeName || worker?.name || 'Payee', amount: Number(amount), note: note || paymentCategoryLabel(category) })
-      await launchUpiPayment(upiUrl)
-      setManualAppReturned(true)
-      manualAppOpenedRef.current = false
-      toast.success('UPI ID copied. Verify the payment result before recording it.')
+      const result = await launchUpiAppChooser()
+      if (result.cancelled) {
+        manualAppOpenedRef.current = false
+        return
+      }
+      if (result.launched) {
+        manualAppOpenedRef.current = true
+        toast.success('UPI ID copied. In the UPI app, paste the ID and enter the payment amount.')
+      }
     } catch (error) {
       manualAppOpenedRef.current = false
       toast.error(error instanceof Error ? error.message : 'Could not open a UPI payment app.')
