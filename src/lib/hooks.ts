@@ -130,7 +130,7 @@ export function useMolds(buildingId?: string) {
 }
 
 export function useAllMolds() {
-  return useCollection<Mold>('molds')
+  return useCollection<Mold>('molds', [orderBy('order')])
 }
 
 export function useMold(id?: string) {
@@ -175,6 +175,10 @@ export function useTransactions() {
 
 export function useAllTransactions() {
   return useCollection<SyncedTransaction>('syncedTransactions', [orderBy('date', 'desc')])
+}
+
+export function useAllTransactionsState() {
+  return useCollectionState<SyncedTransaction>('syncedTransactions', [orderBy('date', 'desc')])
 }
 
 export function useReviewQueue() {

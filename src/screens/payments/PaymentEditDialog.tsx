@@ -5,8 +5,13 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Input } from '@/components/ui/input'
 import { Field } from '@/components/Field'
 import { paymentCategoryLabel } from '@/lib/constants'
+import { moldOutstanding } from '@/lib/compute/profit'
+import { workerBalance } from '@/lib/compute/balance'
+import { useAttendanceForWorker, useSettings, useTransactionsForWorker } from '@/lib/hooks'
 import type { Building, Mold, OtherExpenseType, Owner, SyncedTransaction, Worker } from '@/lib/types'
 import { byId, buildingName } from '@/lib/select'
+import type { WeekStart } from '@/lib/dates'
+import { MoneyText } from '@/components/MoneyText'
 
 export interface PaymentEditValues {
   date: string
@@ -26,6 +31,7 @@ export function PaymentEditDialog({
   owners,
   workers,
   molds,
+  transactions,
   otherTypes,
   busy,
   onClose,
@@ -36,6 +42,7 @@ export function PaymentEditDialog({
   owners: Owner[]
   workers: Worker[]
   molds: Mold[]
+  transactions: SyncedTransaction[]
   otherTypes: OtherExpenseType[]
   busy: boolean
   onClose: () => void
@@ -51,6 +58,12 @@ export function PaymentEditDialog({
   const [materialDescription, setMaterialDescription] = React.useState('')
   const [otherExpenseType, setOtherExpenseType] = React.useState<string>()
   const ownersById = React.useMemo(() => byId(owners), [owners])
+  const attendance = useAttendanceForWorker(workerId)
+  const workerTransactions = useTransactionsForWorker(workerId)
+  const settings = useSettings()
+  const worker = workers.find((item) => item.id === workerId)
+  const balance = worker ? workerBalance(worker, attendance, workerTransactions, (settings.weekStartsOn ?? 1) as WeekStart).balance : undefined
+  const floor = molds.find((item) => item.id === moldId)
 
   React.useEffect(() => {
     setDate(transaction?.date ?? '')
@@ -108,6 +121,8 @@ export function PaymentEditDialog({
             <Field label="Floor"><Combobox options={buildingMolds.map((mold) => ({ value: mold.id, label: mold.floorName }))} value={moldId} onChange={setMoldId} disabled={!buildingId} placeholder={buildingId ? 'Choose floor' : 'Choose building first'} /></Field>
           </>}
           {needsWorker && <Field label="Worker"><Combobox options={workers.map((worker) => ({ value: worker.id, label: worker.name, sublabel: worker.type }))} value={workerId} onChange={setWorkerId} placeholder="Choose worker" /></Field>}
+          {needsWorker && worker && <p className="rounded-md border bg-muted/30 p-2 text-xs">Current worker balance: <MoneyText value={balance ?? 0} kind="balance" /></p>}
+          {isOwnerReceipt && buildingId && <p className="rounded-md border bg-muted/30 p-2 text-xs">Floor due: <MoneyText value={floor ? moldOutstanding(floor, transactions) : 0} kind="outstanding" /></p>}
           {needsMaterial && <Field label="Material"><Input value={materialDescription} onChange={(event) => setMaterialDescription(event.target.value)} /></Field>}
           {needsOtherType && <Field label="Expense type"><Combobox options={otherTypes.map((type) => ({ value: type.name, label: type.name }))} value={otherExpenseType} onChange={setOtherExpenseType} placeholder="Choose type" /></Field>}
           <Field label="Date"><Input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></Field>

@@ -18,6 +18,7 @@ import { moldOutstanding } from '@/lib/compute/profit'
 import { clampSplitPrefill } from '@/lib/paymentSplit'
 import { copyText, isAndroid, isNative, launchUpiAppChooser, onAppStateChange } from '@/lib/native'
 import { workerBalance } from '@/lib/compute/balance'
+import { buildingReceivable } from '@/lib/compute/profit'
 import type { WeekStart } from '@/lib/dates'
 import type { SettlementSource, SettlementStatus, SubCategory, SyncedTransaction } from '@/lib/types'
 import { toast } from '@/lib/toast'
@@ -26,6 +27,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 export function PaymentEntry() {
   const navigate = useNavigate()
   const [params] = useSearchParams()
+  const returnTo = params.get('returnTo')
   const workers = useWorkers(true)
   const owners = useOwners()
   const buildings = useBuildings()
@@ -59,6 +61,11 @@ export function PaymentEntry() {
   const settings = useSettings()
   const provisionalTotal = useProvisionalTotalForWorker(workerId)
   const currentBalance = worker ? workerBalance(worker, attendance, confirmedWorkerTransactions, (settings.weekStartsOn ?? 1) as WeekStart).balance : undefined
+  const selectedMold = molds.find((mold) => mold.id === moldId)
+  const floorOutstanding = selectedMold ? moldOutstanding(selectedMold, transactions) : undefined
+  const buildingOutstanding = buildingId ? buildingReceivable(molds.filter((mold) => mold.buildingId === buildingId), transactions) : undefined
+  const paymentAmount = Number(amount) || 0
+  const shouldSuggestSplit = category === 'OwnerReceipt' && !ownerSplitMode && !!moldId && paymentAmount > (floorOutstanding ?? Number.POSITIVE_INFINITY)
   const fields = SUBCATEGORY_FIELDS[category] ?? []
   const ownerAllocationTotal = ownerAllocations.reduce((sum, allocation) => sum + allocation.amount, 0)
   const ownerAllocationRemainder = Math.max(0, (Number(amount) || 0) - ownerAllocationTotal)
@@ -83,6 +90,14 @@ export function PaymentEntry() {
     }
   }), [])
 
+  function startSplitWithSelectedFloor() {
+    if (!buildingId || !moldId) return
+    const allocation = { buildingId, moldId, amount: clampSplitPrefill(floorOutstanding ?? 0, paymentAmount) }
+    setOwnerAllocations([allocation])
+    setOwnerAdvanceExplicit(false)
+    setOwnerSplitMode(true)
+  }
+
   async function launchNativeUpiChooser() {
     if (!vpa.trim()) { toast.error('Enter the payee UPI ID first.'); return }
     if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) { toast.error('Enter an amount greater than zero.'); return }
@@ -105,7 +120,7 @@ export function PaymentEntry() {
 
   function continueToPaymentConfirmation() {
     const entityId = fields.includes('worker') ? workerId : ''
-    navigate(`/payments/confirm?${new URLSearchParams({ category, workerId, buildingId, moldId, material, otherType, amount, date, note, vpa: vpa.trim(), payeeName, entityId, source: onlineSource, ...(params.get('upi') === '1' ? { upi: '1' } : {}), suggestion: 'pending' }).toString()}`)
+    navigate(`/payments/confirm?${new URLSearchParams({ category, workerId, buildingId, moldId, material, otherType, amount, date, note, vpa: vpa.trim(), payeeName, entityId, source: onlineSource, ...(returnTo ? { returnTo } : {}), ...(params.get('upi') === '1' ? { upi: '1' } : {}), suggestion: 'pending' }).toString()}`)
   }
 
   async function save(status: SettlementStatus, source = mode === 'cash' ? 'manualCash' : onlineSource) {
@@ -203,6 +218,7 @@ export function PaymentEntry() {
       {mode === 'online' && <><Field label="UPI ID"><Input value={vpa} onChange={(e) => setVpa(e.target.value)} autoCapitalize="none" required /></Field><Field label="Payee name"><Input value={payeeName} onChange={(e) => setPayeeName(e.target.value)} /></Field></>}
       <div className="grid grid-cols-2 gap-3"><Field label="Amount"><Input type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required /></Field><Field label="Date"><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} required /></Field></div>
       <Field label="Note"><Input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+      {category === 'OwnerReceipt' && buildingId && <div className="rounded-lg border bg-muted/30 p-3 text-xs"><p>Building due: <MoneyText value={buildingOutstanding ?? 0} kind="outstanding" /></p>{selectedMold && <p>Floor due: <MoneyText value={floorOutstanding ?? 0} kind="outstanding" /></p>}{shouldSuggestSplit && <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-2"><span>Amount is above this floor&apos;s due. Consider splitting it across floors.</span><Button type="button" size="sm" variant="outline" onClick={startSplitWithSelectedFloor}>Split payment</Button></div>}</div>}
       {worker && <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs"><p>Confirmed balance: <MoneyText value={currentBalance ?? 0} kind="balance" /></p><p>Provisional payments not deducted: <MoneyText value={provisionalTotal} kind="paid" /></p>{provisionalTotal > 0 && <p className="mt-1 font-medium">Check pending payments before sending another payment.</p>}</div>}
       {mode === 'online' && manualAppReturned && isAndroid() && <Button type="button" variant="outline" className="w-full" onClick={continueToPaymentConfirmation}>Confirm payment outcome (Pending / Success / Failed)</Button>}
     </div>

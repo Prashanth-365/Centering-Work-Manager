@@ -7,6 +7,9 @@ import type { SettlementStatus, SubCategory, SyncedTransaction } from '@/lib/typ
 import { MoneyText } from '@/components/MoneyText'
 import { formatDate } from '@/lib/dates'
 import { toast } from '@/lib/toast'
+import { useAttendanceForWorker, useSettings, useTransactionsForWorker, useWorker } from '@/lib/hooks'
+import { workerBalance } from '@/lib/compute/balance'
+import type { WeekStart } from '@/lib/dates'
 
 export function PaymentConfirm() {
   const navigate = useNavigate()
@@ -19,6 +22,13 @@ export function PaymentConfirm() {
   const date = params.get('date') ?? ''
   const source = params.get('source') === 'upiInApp' ? 'upiInApp' : 'manualOnline'
   const isUpi = params.get('upi') === '1' || source === 'upiInApp'
+  const returnTo = params.get('returnTo')
+  const workerId = params.get('workerId') || undefined
+  const worker = useWorker(workerId)
+  const attendance = useAttendanceForWorker(workerId)
+  const workerTransactions = useTransactionsForWorker(workerId)
+  const settings = useSettings()
+  const balance = worker ? workerBalance(worker, attendance, workerTransactions, (settings.weekStartsOn ?? 1) as WeekStart).balance : undefined
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -47,7 +57,7 @@ export function PaymentConfirm() {
       }
       await createFinancePayment(txn)
       toast.success(`Online payment recorded as ${status}.`)
-      navigate('/payments', { replace: true })
+      navigate(returnTo?.startsWith('/payments') ? returnTo : '/payments', { replace: true })
     } catch (error) { toast.error(error instanceof Error ? error.message : 'Could not record payment.') }
     finally { setSaving(false) }
   }
@@ -55,6 +65,7 @@ export function PaymentConfirm() {
   return <FormScaffold title="Confirm online payment" subtitle="Returned UPI status is only a suggestion; select the outcome you verified." onSubmit={submit} submitting={saving} submitLabel="Record outcome">
     <div className="space-y-4">
       <div className="rounded-lg border bg-muted/40 p-3"><p className="font-medium">{paymentCategoryLabel(category)} · <MoneyText value={category === 'OwnerReceipt' ? amount : -amount} signed kind={category === 'OwnerReceipt' ? 'received' : 'paid'} /></p><p className="text-xs text-muted-foreground">{formatDate(date)} · {params.get('payeeName') || params.get('workerId') || ''}</p>{isUpi && <p className="mt-1 text-xs text-muted-foreground">Returned status cue: {suggestion}. It is never treated as proof of payment.</p>}</div>
+      {worker && balance !== undefined && <p className="rounded-lg border bg-muted/30 p-3 text-xs">Current worker balance: <MoneyText value={balance} kind="balance" /></p>}
       <div className="grid grid-cols-1 gap-2">{(['success', 'pending', 'failed'] as const).map((value) => <button key={value} type="button" aria-pressed={status === value} onClick={() => setStatus(value)} className={`rounded-lg border p-3 text-left text-sm ${status === value ? 'border-primary bg-primary/10' : 'border-border'}`}>{value === 'success' ? 'Success — counts now' : value === 'pending' ? 'Pending — awaiting import' : 'Failed — never counts'}</button>)}</div>
     </div>
   </FormScaffold>

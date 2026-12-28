@@ -8,7 +8,7 @@ const candidate = (overrides: Partial<Parameters<typeof matchImportedPayment>[0]
   ...overrides,
 })
 
-  it('calculates loaded Completed net using transaction direction', () => {
+  it('calculates completed net using transaction direction', () => {
     expect(paymentNet([txn({ amount: 120, direction: 'credit' }), txn({ amount: 45, direction: 'debit' })])).toBe(75)
   })
 
@@ -98,6 +98,23 @@ describe('settlement helpers', () => {
       new Map(),
     )
     expect(rows.map((row) => row.id)).toEqual(['imported-material'])
+  })
+
+  it('filters older transactions from the full local dataset and computes totals from every match', () => {
+    const allRows = Array.from({ length: 45 }, (_, index) => txn({
+      id: `payment-${index}`,
+      date: index < 30 ? '2026-03-10' : '2026-02-01',
+      amount: index + 1,
+      direction: index % 2 === 0 ? 'credit' : 'debit',
+      settlementMode: index % 2 === 0 ? 'cash' : 'online',
+      status: 'confirmed',
+    }))
+    const filtered = filterCompletedTransactions(assignedSettledTransactions(allRows), { mode: 'online' }, new Map())
+    const credit = filtered.filter((row) => row.direction === 'credit').reduce((sum, row) => sum + row.amount, 0)
+    const debit = filtered.filter((row) => row.direction === 'debit').reduce((sum, row) => sum + row.amount, 0)
+    expect(filtered).toHaveLength(22)
+    expect(credit + debit).toBe(506)
+    expect(paymentNet(filtered)).toBe(-506)
   })
 
   it('extracts a bare UPI ID from a UPI payment QR or plain-ID QR', () => {

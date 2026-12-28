@@ -49,6 +49,29 @@ function foodBaseOnDate(
   }
 }
 
+export function foodConfigOnDate(worker: Worker, date: string): FoodHistEntry {
+  const history = [...(worker.foodHistory ?? [])].sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))
+  let effective = history[0]
+  for (const entry of history) {
+    if (entry.effectiveFrom <= date) effective = entry
+    else break
+  }
+  return effective ?? {
+    effectiveFrom: date,
+    foodMode: worker.foodMode,
+    foodBreakfast: worker.foodBreakfast,
+    foodLunch: worker.foodLunch,
+    foodPerDay: worker.foodPerDay ?? 0,
+    foodPerWeek: worker.foodPerWeek ?? 0,
+    maxDaysPerWeek: worker.maxDaysPerWeek,
+  }
+}
+
+export function withFoodHistory(worker: Worker, entry: FoodHistEntry): FoodHistEntry[] {
+  return [...(worker.foodHistory ?? []).filter((item) => item.effectiveFrom !== entry.effectiveFrom), entry]
+    .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))
+}
+
 export interface FoodEntry {
   date: string
   blocks: number[]

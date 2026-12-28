@@ -19,10 +19,9 @@ import {
   useOtherExpenseTypes,
   useOwners,
   useReviewQueue,
-  useAllTransactions,
+  useAllTransactionsState,
   usePendingPayments,
   useDuplicatePayments,
-  useAssignedTransactionsPage,
   useTransactionAliases,
   useWorkers,
 } from '@/lib/hooks'
@@ -50,7 +49,8 @@ export function Payments() {
   const molds = useAllMolds()
   const otherTypes = useOtherExpenseTypes()
   const aliases = useTransactionAliases()
-  const allTransactions = useAllTransactions()
+  const allTransactionsState = useAllTransactionsState()
+  const allTransactions = allTransactionsState.rows
   const pendingPayments = usePendingPayments()
   const duplicatePayments = useDuplicatePayments()
   const [autoAssigning, setAutoAssigning] = React.useState(false)
@@ -69,14 +69,13 @@ export function Payments() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = React.useState(false)
   const selectionMode = selectedIds.length > 0
   const assignedFilterKey = JSON.stringify([category, subcategory, filterBuildingId, filterMoldId, filterWorkerId, filterType, from, to, mode])
-  const assignedPage = useAssignedTransactionsPage(30)
-  const completedRows = React.useMemo(() => assignedSettledTransactions(assignedPage.rows), [assignedPage.rows])
+  const completedRows = React.useMemo(() => assignedSettledTransactions(allTransactions), [allTransactions])
   const ownerIdsByBuilding = React.useMemo(() => new Map(buildings.map((building) => [building.id, building.ownerId])), [buildings])
   const assigned = React.useMemo(() => filterCompletedTransactions(completedRows, {
     category, subcategory, buildingId: filterBuildingId, moldId: filterMoldId, workerId: filterWorkerId, from, to, mode, type: filterType,
   }, ownerIdsByBuilding), [completedRows, category, subcategory, filterBuildingId, filterMoldId, filterWorkerId, from, to, mode, filterType, ownerIdsByBuilding])
-  const assignedLoading = assignedPage.loading
-  const refreshAssigned = assignedPage.refresh
+  const assignedLoading = !allTransactionsState.loaded
+  const [visibleLimit, setVisibleLimit] = React.useState(20)
   const loadMoreRef = React.useRef<HTMLDivElement>(null)
 
   React.useEffect(() => {
@@ -84,14 +83,18 @@ export function Payments() {
   }, [assignedFilterKey])
 
   React.useEffect(() => {
+    setVisibleLimit(20)
+  }, [assignedFilterKey])
+
+  React.useEffect(() => {
     const target = loadMoreRef.current
-    if (!target || !assignedPage.hasMore || assignedPage.loading || tab !== 'completed') return
+    if (!target || visibleLimit >= assigned.length || assignedLoading || tab !== 'completed') return
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) void assignedPage.loadMore()
-    }, { rootMargin: '300px' })
+      if (entries.some((entry) => entry.isIntersecting)) setVisibleLimit((current) => Math.min(current + 20, assigned.length))
+    }, { rootMargin: '200px' })
     observer.observe(target)
     return () => observer.disconnect()
-  }, [assignedPage.hasMore, assignedPage.loading, assignedPage.loadMore, tab])
+  }, [assigned.length, assignedLoading, tab, visibleLimit])
 
   const buildingsById = React.useMemo(() => byId(buildings), [buildings])
   const ownersById = React.useMemo(() => byId(owners), [owners])
@@ -137,7 +140,6 @@ export function Payments() {
     setAutoAssigning(true)
     try {
       const count = await autoAssignFinanceTransactions(safeAssignments)
-      refreshAssigned()
       toast.success(`${count} transaction${count === 1 ? '' : 's'} auto-assigned.`)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Auto-assign failed.')
@@ -152,7 +154,6 @@ export function Payments() {
     try {
       await reassignCompletedTransaction(editingAssigned.id, values)
       setEditingAssigned(null)
-      refreshAssigned()
       toast.success('Payment updated.')
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not update payment.')
@@ -171,7 +172,6 @@ export function Payments() {
       await deleteFinanceTransactions(selectedIds)
       setSelectedIds([])
       setBulkDeleteOpen(false)
-      refreshAssigned()
       toast.success(`${selectedIds.length} payment${selectedIds.length === 1 ? '' : 's'} deleted.`)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not delete selected payments.')
@@ -213,6 +213,19 @@ export function Payments() {
   ]
   const selectedCategory = category
   const filteredAssigned = assigned
+  const completedReturnUrl = React.useMemo(() => {
+    const search = new URLSearchParams({ tab: 'completed' })
+    if (category) search.set('category', category)
+    if (subcategory) search.set('subcategory', subcategory)
+    if (filterBuildingId) search.set('building', filterBuildingId)
+    if (filterMoldId) search.set('mold', filterMoldId)
+    if (filterWorkerId) search.set('worker', filterWorkerId)
+    if (filterType) search.set('type', filterType)
+    if (from) search.set('from', from)
+    if (to) search.set('to', to)
+    if (mode) search.set('mode', mode)
+    return `/payments?${search.toString()}`
+  }, [category, subcategory, filterBuildingId, filterMoldId, filterWorkerId, filterType, from, to, mode])
 
   const subcategoryOptions = React.useMemo(() => {
     const categoryRows = completedRows.filter((t) => !category || t.subCategory === category)
@@ -237,11 +250,11 @@ export function Payments() {
     return [t.financeCategory, t.financeSubcategory].filter(Boolean).join(' · ') || paymentCategoryLabel(t.subCategory)
   }
 
+  const credited = filteredAssigned.filter((transaction) => transaction.direction === 'credit').reduce((sum, transaction) => sum + transaction.amount, 0)
+  const debited = filteredAssigned.filter((transaction) => transaction.direction !== 'credit').reduce((sum, transaction) => sum + transaction.amount, 0)
   const total = paymentNet(filteredAssigned)
   const [reconciling, setReconciling] = React.useState(false)
-  const completedLoadErrorCode = assignedPage.error && 'code' in assignedPage.error && typeof assignedPage.error.code === 'string'
-    ? assignedPage.error.code
-    : undefined
+  const visibleAssigned = filteredAssigned.slice(0, visibleLimit)
 
   async function runReconciliation() {
     setReconciling(true)
@@ -265,7 +278,7 @@ export function Payments() {
                 Sync
               </Link>
             </Button>
-            <Button asChild size="sm"><Link to="/payments/new"><Plus className="size-4"/>Payment</Link></Button>
+            <Button asChild size="sm"><Link to={`/payments/new?returnTo=${encodeURIComponent(completedReturnUrl)}`}><Plus className="size-4"/>Payment</Link></Button>
           </div>
         }
       />
@@ -301,7 +314,7 @@ export function Payments() {
               />
             ) : (
               <>
-                {pendingPayments.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Awaiting confirmation ({pendingPayments.length})</h3>{pendingPayments.map((txn) => <div key={txn.id} className="flex items-center justify-between gap-2 rounded-lg border p-3"><div><p className="text-sm font-medium">{paymentCategoryLabel(txn.subCategory)} · {txn.payeeName ?? txn.workerId ?? 'Payment'}</p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · <MoneyText value={txn.amount} kind="paid" /> · awaiting confirmation</p></div><Button size="sm" onClick={() => void updateSettlementStatus(txn.id, 'confirmed').then(() => { refreshAssigned(); toast.success('Payment confirmed.') }).catch((error) => toast.error(error instanceof Error ? error.message : 'Could not confirm payment.'))}>Confirm</Button></div>)}</section>}
+                {pendingPayments.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Awaiting confirmation ({pendingPayments.length})</h3>{pendingPayments.map((txn) => <div key={txn.id} className="flex items-center justify-between gap-2 rounded-lg border p-3"><div><p className="text-sm font-medium">{paymentCategoryLabel(txn.subCategory)} · {txn.payeeName ?? txn.workerId ?? 'Payment'}</p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · <MoneyText value={txn.amount} kind="paid" /> · awaiting confirmation</p></div><Button size="sm" onClick={() => void updateSettlementStatus(txn.id, 'confirmed').then(() => toast.success('Payment confirmed.')).catch((error) => toast.error(error instanceof Error ? error.message : 'Could not confirm payment.'))}>Confirm</Button></div>)}</section>}
                 {duplicatePayments.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Duplicates / ambiguous imports ({duplicatePayments.length})</h3>{duplicatePayments.map((txn) => <button key={txn.id} type="button" className="w-full rounded-lg border p-3 text-left" onClick={() => setSelectedDuplicate(txn)}><p className="text-sm font-medium">{paymentCategoryLabel(txn.subCategory)} · <MoneyText value={txn.amount} kind={txn.direction === 'credit' ? 'received' : 'paid'} /></p><p className="text-xs text-muted-foreground">{formatDate(txn.date)} · {txn.reconciliationCandidateIds?.length ? 'Choose the matching payment' : 'Possible duplicate — resolve manually'}</p></button>)}</section>}
                 {sortedQueue.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">Imported transactions to assign ({sortedQueue.length})</h3>{sortedQueue.map((t, i) => (
                   <div key={t.id} className="relative">
@@ -340,10 +353,6 @@ export function Payments() {
 
           <TabsContent value="completed" className="space-y-3">
             <Button className="w-full" variant="outline" disabled={reconciling} onClick={() => void runReconciliation()}>{reconciling ? 'Reconciling…' : 'Reconcile imported transactions'}</Button>
-                {completedRows.length === 0 && assignedPage.error ? (
-                  <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"><p>Could not load completed payments. The saved data has not been confirmed as empty.</p><p className="mt-2 text-xs font-medium">Firestore error: {completedLoadErrorCode ?? 'unknown code'}</p><pre className="mt-1 whitespace-pre-wrap break-words text-xs">{assignedPage.error.message}</pre><Button variant="outline" size="sm" className="mt-2" onClick={assignedPage.retry}>Retry</Button></div>
-                ) : (
-              <>
                 <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
                   <label className="min-w-0 text-[10px] text-muted-foreground">Category
                     <Select value={category || 'all'} onValueChange={(value) => { setCategory(value === 'all' ? '' : value); setSubcategory(''); setFilterBuildingId(''); setFilterMoldId(''); setFilterWorkerId(''); setFilterType('') }}>
@@ -376,24 +385,21 @@ export function Payments() {
                   </DialogContent>
                 </Dialog>
                 <div className="flex items-center justify-between rounded-xl border bg-muted/30 px-3.5 py-3">
-                  <div><p className="text-xs text-muted-foreground">Loaded payments</p><p className="text-sm font-semibold">{filteredAssigned.length}{assignedPage.hasMore ? '+' : ''}</p></div>
-                  <div className="text-right"><p className="text-xs text-muted-foreground">Loaded net</p><MoneyText value={total} signed kind={total > 0 ? 'received' : 'paid'} className="text-sm" /></div>
+                  <div><p className="text-xs text-muted-foreground">Payments</p><p className="text-sm font-semibold">{filteredAssigned.length}</p></div>
+                  <div className="text-right"><p className="text-[10px] text-muted-foreground">Credited · Debited · Net</p><div className="flex items-center justify-end gap-1 text-xs"><MoneyText value={credited} kind="received" /><span>·</span><MoneyText value={debited} kind="paid" /><span>·</span><MoneyText value={total} signed kind={total > 0 ? 'received' : 'paid'} /></div></div>
                 </div>
                 {selectionMode && <div className="sticky top-2 z-10 flex items-center justify-between rounded-xl border bg-card p-3 shadow-card"><span className="text-sm font-medium">{selectedIds.length} selected</span><div className="flex gap-2"><Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>Cancel</Button><Button variant="destructive" size="sm" onClick={() => setBulkDeleteOpen(true)}>Delete selected</Button></div></div>}
-                {assignedLoading && assigned.length === 0 && <p className="py-4 text-center text-sm text-muted-foreground">Loading assigned payments…</p>}
-                {assignedPage.error && completedRows.length > 0 && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"><p>Could not load more completed payments.</p><p className="mt-2 text-xs font-medium">Firestore error: {completedLoadErrorCode ?? 'unknown code'}</p><pre className="mt-1 whitespace-pre-wrap break-words text-xs">{assignedPage.error.message}</pre><Button variant="outline" size="sm" className="mt-2" onClick={assignedPage.retry}>Retry</Button></div>}
+                {assignedLoading && <p className="py-4 text-center text-sm text-muted-foreground">Loading payments…</p>}
 
-                {filteredAssigned.length === 0 && !assignedPage.hasMore && !assignedLoading ? (
+                {filteredAssigned.length === 0 && !assignedLoading ? (
                   completedRows.length === 0 ? (
                     <EmptyState icon={Inbox} title="No assigned payments yet" />
                   ) : (
                     <EmptyState icon={Inbox} title="No matches" description="Try adjusting the date range or categories." />
                   )
-                ) : filteredAssigned.length === 0 && (assignedPage.hasMore || assignedLoading) ? (
-                  <p className="py-4 text-center text-sm text-muted-foreground">Searching older payments for matches…</p>
                 ) : filteredAssigned.length > 0 ? (
                   <div className="space-y-2">
-                    {filteredAssigned.map((transaction) => (
+                    {visibleAssigned.map((transaction) => (
                       <PaymentRow
                         key={transaction.id}
                         transaction={transaction}
@@ -406,23 +412,22 @@ export function Payments() {
                   </div>
                 ) : null}
                 <div ref={loadMoreRef} className="h-1" />
-                {assignedLoading && assigned.length > 0 && <p className="py-2 text-center text-xs text-muted-foreground">Loading more…</p>}
-                {!assignedPage.hasMore && filteredAssigned.length > 0 && <p className="py-2 text-center text-xs text-muted-foreground">All matching payments loaded</p>}
-              </>
-            )}
+                {visibleLimit < filteredAssigned.length && <p className="py-2 text-center text-xs text-muted-foreground">Showing {visibleAssigned.length} of {filteredAssigned.length} payments</p>}
           </TabsContent>
         </Tabs>
         <PaymentDetailsDialog
           transaction={detailAssigned}
           location={detailAssigned ? targetLabel(detailAssigned) : ''}
+          molds={molds}
+          transactions={allTransactions}
           onClose={() => setDetailAssigned(null)}
           onEdit={() => { if (detailAssigned) setEditingAssigned(detailAssigned); setDetailAssigned(null) }}
           onEditSplit={() => { if (detailAssigned?.splitRole === 'child') setEditingSplitChild(detailAssigned); setDetailAssigned(null) }}
           onDelete={() => { if (detailAssigned) setDeletingAssigned(detailAssigned); setDetailAssigned(null) }}
         />
-        <PaymentSplitEditDialog source={splitSource} children={splitChildren} transactions={allTransactions} buildings={buildings} owners={owners} molds={molds} onClose={() => setEditingSplitChild(null)} onSaved={refreshAssigned} />
-        <PaymentEditDialog transaction={editingAssigned} buildings={buildings} owners={owners} workers={workers} molds={molds} otherTypes={otherTypes} busy={editBusy} onClose={() => setEditingAssigned(null)} onSave={(values) => void saveAssignedEdit(values)} />
-        <ConfirmDialog open={!!deletingAssigned} onOpenChange={(open) => { if (!open) setDeletingAssigned(null) }} title="Delete this payment?" description="The payment will be removed from financial totals and the building receivable will be recalculated." onConfirm={() => { void (async () => { if (!deletingAssigned) return; try { await deleteFinanceTransactions([deletingAssigned.id]); setDeletingAssigned(null); refreshAssigned(); toast.success('Payment deleted.') } catch (error) { toast.error(error instanceof Error ? error.message : 'Could not delete payment.') } })() }} />
+        <PaymentSplitEditDialog source={splitSource} children={splitChildren} transactions={allTransactions} buildings={buildings} owners={owners} molds={molds} onClose={() => setEditingSplitChild(null)} onSaved={() => undefined} />
+        <PaymentEditDialog transaction={editingAssigned} buildings={buildings} owners={owners} workers={workers} molds={molds} transactions={allTransactions} otherTypes={otherTypes} busy={editBusy} onClose={() => setEditingAssigned(null)} onSave={(values) => void saveAssignedEdit(values)} />
+        <ConfirmDialog open={!!deletingAssigned} onOpenChange={(open) => { if (!open) setDeletingAssigned(null) }} title="Delete this payment?" description="The payment will be removed from financial totals and the building receivable will be recalculated." onConfirm={() => { void (async () => { if (!deletingAssigned) return; try { await deleteFinanceTransactions([deletingAssigned.id]); setDeletingAssigned(null); toast.success('Payment deleted.') } catch (error) { toast.error(error instanceof Error ? error.message : 'Could not delete payment.') } })() }} />
         <ConfirmDialog open={bulkDeleteOpen} onOpenChange={setBulkDeleteOpen} title={`Delete ${selectedIds.length} selected payment${selectedIds.length === 1 ? '' : 's'}?`} description="Split-group children will be deleted together with their source payment." onConfirm={() => { void deleteSelectedPayments() }} />
         {selectedDuplicate && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"><div className="w-full max-w-md space-y-3 rounded-xl bg-card p-4"><h2 className="font-semibold">Resolve possible duplicate</h2><p className="text-sm text-muted-foreground">{paymentCategoryLabel(selectedDuplicate.subCategory)} · <MoneyText value={selectedDuplicate.amount} kind={selectedDuplicate.direction === 'credit' ? 'received' : 'paid'} /> · {formatDate(selectedDuplicate.date)}</p>{(selectedDuplicate.reconciliationCandidateIds ?? []).map((id) => { const candidate = allTransactions.find((row) => row.id === id); if (!candidate) return null; return <Button key={id} disabled={duplicateBusy} className="w-full" variant="outline" onClick={() => void resolveDuplicate(() => candidate.status === 'confirmed' ? markFinanceDuplicateResolved(selectedDuplicate.id, id, 'duplicate') : resolveAmbiguousFinanceDuplicate(selectedDuplicate.id, id), candidate.status === 'confirmed' ? 'Confirmed as a duplicate.' : 'Provisional payment merged.')}>{candidate.status === 'confirmed' ? 'Confirm duplicate of' : 'Match provisional payment'} {candidate.payeeName ?? candidate.workerId ?? candidate.id} · {money(candidate.amount)}</Button> })}{selectedDuplicate.originatedInApp && <Button disabled={duplicateBusy} className="w-full" variant="outline" onClick={() => void resolveDuplicate(() => markFinanceDuplicateResolved(selectedDuplicate.id, selectedDuplicate.originatedInApp!, 'duplicate'), 'Confirmed as a duplicate.')}>Confirm as duplicate of {allTransactions.find((row) => row.id === selectedDuplicate.originatedInApp)?.payeeName ?? 'in-app payment'}</Button>}<Button disabled={duplicateBusy} className="w-full" variant="secondary" onClick={() => void resolveDuplicate(() => markFinanceDuplicateResolved(selectedDuplicate.id, selectedDuplicate.originatedInApp ?? '', 'separate'), 'Marked as separate; it is now in the review queue.')}>Mark as separate payment</Button><Button className="w-full" variant="ghost" onClick={() => setSelectedDuplicate(null)}>Close</Button></div></div>}
       </div>

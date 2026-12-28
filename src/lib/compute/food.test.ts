@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { foodForEntries, unionByDay, type FoodEntry } from './food'
+import { foodConfigOnDate, foodForEntries, unionByDay, withFoodHistory, type FoodEntry } from './food'
 import type { FoodMode, Worker } from '../types'
 
 function worker(mode: FoodMode, extra: Partial<Worker> = {}): Worker {
@@ -25,6 +25,20 @@ const e = (date: string, blocks: number[]): FoodEntry => ({
   date,
   blocks,
   dayFraction: 0.5 * blocks.length,
+})
+
+describe('effective-dated food settings', () => {
+  it('uses the setting effective on the selected date and replaces same-date history', () => {
+    const w = worker('meal', { foodHistory: [
+      { effectiveFrom: '2026-01-01', foodMode: 'meal', foodBreakfast: 40, foodLunch: 80, foodPerDay: 0, foodPerWeek: 0, maxDaysPerWeek: 10 },
+      { effectiveFrom: '2026-03-01', foodMode: 'fixedPerDay', foodBreakfast: 0, foodLunch: 0, foodPerDay: 300, foodPerWeek: 0, maxDaysPerWeek: 10 },
+    ] })
+    expect(foodConfigOnDate(w, '2026-02-01').foodBreakfast).toBe(40)
+    expect(foodConfigOnDate(w, '2026-03-10').foodPerDay).toBe(300)
+    const next = withFoodHistory(w, { effectiveFrom: '2026-03-01', foodMode: 'fixedPerDay', foodBreakfast: 0, foodLunch: 0, foodPerDay: 350, foodPerWeek: 0, maxDaysPerWeek: 10 })
+    expect(next).toHaveLength(2)
+    expect(next[1].foodPerDay).toBe(350)
+  })
 })
 
 describe('unionByDay', () => {

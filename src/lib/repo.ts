@@ -131,6 +131,7 @@ export async function createWorker(data: Partial<Worker> & {name:string;dailyWag
   await create('workers',id,{type:'Helper',active:true,foodMode:'meal',foodBreakfast:s.defaultFoodBreakfast,foodLunch:s.defaultFoodLunch,foodPerDay:s.defaultFoodPerDay,foodPerWeek:s.defaultFoodPerWeek,maxDaysPerWeek:s.defaultMaxDaysPerWeek,...rest,wageHistory,id,name:data.name.trim()});return id
 }
 export async function updateWorker(id:string,patch:Partial<Worker>):Promise<void>{await update('workers',id,patch)}
+export async function setWorkersActive(ids:string[],active:boolean):Promise<void>{for(let offset=0;offset<ids.length;offset+=400)await writeDomainBatch([],ids.slice(offset,offset+400).map(id=>({collection:'workers' as const,id,data:{active}})))}
 export async function setWorkerWage(id:string,dailyWage:number,effectiveFrom:string=todayISO()):Promise<void>{const w=await read<Worker>('workers',id);if(w)await update('workers',id,{wageHistory:withWage(w,dailyWage,effectiveFrom)})}
 export async function editWorkerWage(id:string,originalEffectiveFrom:string,dailyWage:number,effectiveFrom:string):Promise<void>{const w=await read<Worker>('workers',id);if(w)await update('workers',id,{wageHistory:withWage({...w,wageHistory:(w.wageHistory??[]).filter(e=>e.effectiveFrom!==originalEffectiveFrom)},dailyWage,effectiveFrom)})}
 export async function removeWorkerWage(id:string,effectiveFrom:string):Promise<void>{const w=await read<Worker>('workers',id);if(w)await update('workers',id,{wageHistory:(w.wageHistory??[]).filter(e=>e.effectiveFrom!==effectiveFrom)})}

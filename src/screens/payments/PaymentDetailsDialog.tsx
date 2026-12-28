@@ -4,11 +4,14 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { MoneyText } from '@/components/MoneyText'
 import { formatDate } from '@/lib/dates'
 import { paymentCategoryLabel } from '@/lib/constants'
-import type { SyncedTransaction } from '@/lib/types'
+import { moldOutstanding } from '@/lib/compute/profit'
+import type { Mold, SyncedTransaction } from '@/lib/types'
 
 export function PaymentDetailsDialog({
   transaction,
   location,
+  molds,
+  transactions,
   onClose,
   onEdit,
   onEditSplit,
@@ -16,6 +19,8 @@ export function PaymentDetailsDialog({
 }: {
   transaction: SyncedTransaction | null
   location: string
+  molds: Mold[]
+  transactions: SyncedTransaction[]
   onClose: () => void
   onEdit: () => void
   onEditSplit: () => void
@@ -23,6 +28,7 @@ export function PaymentDetailsDialog({
 }) {
   if (!transaction) return null
   const time = transaction.dateTime ? new Date(transaction.dateTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
+  const floor = transaction.moldId ? molds.find((mold) => mold.id === transaction.moldId) : undefined
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent>
@@ -39,6 +45,7 @@ export function PaymentDetailsDialog({
             {transaction.splitRole === 'child' && <Badge variant="outline">Split allocation</Badge>}
           </div>
           {location && <p className="text-sm">{location}</p>}
+          {transaction.subCategory === 'OwnerReceipt' && floor && <p className="rounded-lg border bg-muted/30 p-3 text-xs">Current floor due: <MoneyText value={moldOutstanding(floor, transactions)} kind="outstanding" /></p>}
           {(transaction.financeCategory || transaction.financeSubcategory) && <p className="text-xs text-muted-foreground">Source category: {[transaction.financeCategory, transaction.financeSubcategory].filter(Boolean).join(' · ')}</p>}
           {transaction.payeeName && <p className="text-sm">Payee: {transaction.payeeName}</p>}
           {transaction.description && <p className="rounded-lg bg-muted/40 p-3 text-sm">{transaction.description}</p>}
