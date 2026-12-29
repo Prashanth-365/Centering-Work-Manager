@@ -126,11 +126,13 @@ export function useBuilding(id?: string) {
 }
 
 export function useMolds(buildingId?: string) {
-  return useCollection<Mold>('molds', buildingId ? [where('buildingId', '==', buildingId), orderBy('order')] : [orderBy('order')])
+  const molds = useCollection<Mold>('molds', buildingId ? [where('buildingId', '==', buildingId)] : [])
+  return [...molds].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
 }
 
 export function useAllMolds() {
-  return useCollection<Mold>('molds', [orderBy('order')])
+  const molds = useCollection<Mold>('molds')
+  return [...molds].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
 }
 
 export function useMold(id?: string) {
